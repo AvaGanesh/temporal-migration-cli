@@ -8,8 +8,11 @@
  * Known limitations, deliberately left as manual-review or documented risk
  * rather than guessed at:
  *  - `Interval` has no direct Temporal equivalent.
- *  - Format/serialization methods (.toFormat, .toISO, ...) need format-token
- *    translation, which is Module 5 (Milestone 7), not implemented yet.
+ *  - Format/serialization methods: `.toFormat(...)` (safelisted numeric
+ *    tokens only) and `.toISODate()` are translated via formatTokens.ts;
+ *    `.toISO`/`.toISOTime`/`.toLocaleString`/`.toHTTP`/`.toRFC2822`/`.toSQL`/
+ *    `.toString` stay manual-review — confirmed (not assumed) to have no
+ *    exact Temporal equivalent, see formatTokens.ts's header comment.
  *  - `.diff(other, 'unit')` is only rewritten when immediately followed by a
  *    bare `.unit` accessor matching the same unit (the exact shape our
  *    fixtures use); anything else is flagged rather than guessed.
@@ -33,6 +36,7 @@ import type {
   TemporalType,
 } from '@temporal-migrate/core';
 import { buildLuxonValidationCases, getLuxonValidationGlobals } from './battery.js';
+import { translateToFormat, translateToISODate } from './formatTokens.js';
 
 function rewrite(
   usageSiteId: string,
@@ -77,12 +81,12 @@ const PASSTHROUGH_GETTERS = new Set([
   'weekday',
 ]);
 
-// Format/serialization methods: need format-token translation (Module 5 /
-// Milestone 7), not implemented yet — flagged rather than guessed.
-const FORMAT_METHODS = new Set([
-  'toFormat',
+// Format/serialization methods with no safe mechanical Temporal equivalent
+// (confirmed by running real luxon + temporal-polyfill side by side — see
+// formatTokens.ts). `toFormat`/`toISODate` are deliberately absent: they're
+// translated in buildRewrite via formatTokens.ts instead of blanket-flagged.
+const UNSUPPORTED_FORMAT_METHODS = new Set([
   'toISO',
-  'toISODate',
   'toISOTime',
   'toISOWeekDate',
   'toLocaleString',
@@ -106,12 +110,36 @@ function buildRewrite(
   usageSiteId: string,
   rootText: string,
   links: CallChainLink[],
+  guess: TemporalType,
 ): MappingResult {
   let text = rootText;
   let i = 0;
 
   while (i < links.length) {
     const link = links[i];
+
+    if (link.method === 'toFormat' || link.method === 'toISODate') {
+      if (i !== links.length - 1) {
+        return manualReview(
+          usageSiteId,
+          `.${link.method}(...) must be the final call in the chain to translate`,
+        );
+      }
+      if (link.method === 'toFormat' && link.args.length > 1) {
+        return manualReview(
+          usageSiteId,
+          '.toFormat(fmt, opts) with an options argument needs manual review',
+        );
+      }
+      const result =
+        link.method === 'toFormat'
+          ? translateToFormat(text, link.args[0], guess)
+          : translateToISODate(text, guess);
+      if (!result.ok) return manualReview(usageSiteId, result.reason);
+      text = result.expr;
+      i += 1;
+      continue;
+    }
 
     if (link.method === 'diff') {
       const [target, unitArgRaw] = link.args;
@@ -172,11 +200,11 @@ export const luxonAdapter: LibraryAdapter = {
       );
     }
 
-    const formatLink = chain.links.find((l) => FORMAT_METHODS.has(l.method));
+    const formatLink = chain.links.find((l) => UNSUPPORTED_FORMAT_METHODS.has(l.method));
     if (formatLink) {
       return manualReview(
         chain.usageSiteId,
-        `.${formatLink.method}(...) needs format-token translation, not implemented until Module 5`,
+        `.${formatLink.method}(...) has no exact Temporal equivalent — needs manual review`,
       );
     }
 
@@ -190,7 +218,7 @@ export const luxonAdapter: LibraryAdapter = {
         if (!ctor) {
           return manualReview(chain.usageSiteId, `no Temporal.Now constructor mapped for ${guess}`);
         }
-        return buildRewrite(chain.usageSiteId, ctor, rest);
+        return buildRewrite(chain.usageSiteId, ctor, rest, guess);
       }
       if (firstLink.method === 'fromISO') {
         const ctor = FROM_CONSTRUCTOR[guess];
@@ -201,7 +229,7 @@ export const luxonAdapter: LibraryAdapter = {
           );
         }
         const newRoot = `${ctor}(${firstLink.args.join(', ')})`;
-        return buildRewrite(chain.usageSiteId, newRoot, rest);
+        return buildRewrite(chain.usageSiteId, newRoot, rest, guess);
       }
       return manualReview(
         chain.usageSiteId,
@@ -212,6 +240,6 @@ export const luxonAdapter: LibraryAdapter = {
     // A plain variable/expression: assume it already holds a Temporal value
     // from its own (independently rewritten) origin site, and translate
     // only the remaining method links.
-    return buildRewrite(chain.usageSiteId, chain.rootText, chain.links);
+    return buildRewrite(chain.usageSiteId, chain.rootText, chain.links, guess);
   },
 };
