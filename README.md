@@ -6,9 +6,9 @@ rewrites the call sites, injects a polyfill, and validates the result against a 
 date edge cases before anything is applied. Every run produces a diff + report — the tool
 never auto-commits a rewrite.
 
-> **Status: early build.** Scanner, Classifier, and Adapter+Rewriter exist so far, and only for
-> Luxon. See [Build status](#build-status) below for what's implemented vs. planned, including
-> known correctness gaps found by hand-checking the Rewriter's output.
+> **Status: early build.** Scanner, Classifier, Adapter+Rewriter, and the Validation harness
+> exist so far, and only for Luxon. See [Build status](#build-status) below for what's
+> implemented vs. planned, including known correctness gaps the Validation harness surfaces.
 
 ## Why
 
@@ -19,37 +19,48 @@ while treating anything ambiguous as a hard stop for manual review rather than a
 
 ## Build status
 
-| Module                                 | Status         | Notes                                                                                                                                                            |
-| -------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Scanner                             | ✅ Luxon only  | Finds import bindings, climbs full call chains into one `UsageSite`, follows reassigned variables, tags `flowContext` signals                                    |
-| 2. Classifier                          | ✅ Luxon only  | Heuristic rule set: `UsageSite[] → Classification[]`, everything not confidently matched is flagged `AMBIGUOUS`                                                  |
-| 3. Adapter system + Rewriter           | ✅ Luxon only  | `ParsedCallChain → RewriteRule \| ManualReviewFlag` lookup table + ts-morph rewrite, unified diff per file. Known gaps below — Milestone 4 exists to catch them. |
-| 4. Validation harness                  | ⏳ not started | Edge-case battery (DST, leap years, month/year boundaries, etc.) comparing old vs. new behavior                                                                  |
-| 5. Polyfill & format-token translation | ⏳ not started | Format/serialization methods (`.toFormat`, `.toISO`, ...) are flagged for manual review until this exists                                                        |
-| 6. date-fns / Day.js / Moment adapters | ⏳ not started | Luxon first because its API surface is simplest; Moment last because of in-place mutation                                                                        |
+| Module                                 | Status         | Notes                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Scanner                             | ✅ Luxon only  | Finds import bindings, climbs full call chains into one `UsageSite`, follows reassigned variables, tags `flowContext` signals                                                                                                                                                                                                           |
+| 2. Classifier                          | ✅ Luxon only  | Heuristic rule set: `UsageSite[] → Classification[]`, everything not confidently matched is flagged `AMBIGUOUS`                                                                                                                                                                                                                         |
+| 3. Adapter system + Rewriter           | ✅ Luxon only  | `ParsedCallChain → RewriteRule \| ManualReviewFlag` lookup table + ts-morph rewrite, unified diff per file. Known gaps below — Milestone 4 catches them systematically.                                                                                                                                                                 |
+| 4. Validation harness                  | ✅ Luxon only  | Two parts, both wired into the CLI's new `validate` command: a **coherence checker** (flags a rewritten site that reads a variable whose own origin was left un-rewritten) and an **execution-based battery** (runs real `luxon` vs. real `Temporal` code over DST/leap-year/boundary seeds and reports disagreements). Findings below. |
+| 5. Polyfill & format-token translation | ⏳ not started | Format/serialization methods (`.toFormat`, `.toISO`, ...) are flagged for manual review until this exists                                                                                                                                                                                                                               |
+| 6. date-fns / Day.js / Moment adapters | ⏳ not started | Luxon first because its API surface is simplest; Moment last because of in-place mutation                                                                                                                                                                                                                                               |
 
 Full milestone-by-milestone plan lives in project history/planning docs, not checked into
 the repo.
 
-### Known gaps in the Milestone 3 Rewriter (surfaced by hand-checking the fixture diffs)
+### Known gaps, now caught systematically by the Milestone 4 Validation harness
 
-- **Cross-site coherence isn't tracked.** A usage site can be confidently classified and
-  rewritten even when the variable it operates on was left un-rewritten (`AMBIGUOUS`) at its
-  own origin. Example: `fixtures/luxon/05-diff-duration.ts` rewrites
-  `end.diff(start, 'days').days` → `end.since(start).total('days')`, but `start`/`end`'s own
-  `DateTime.fromISO(...)` calls are `AMBIGUOUS` and stay untouched — so the rewritten line
-  calls `.since()` on what is still a raw Luxon `DateTime` at runtime. The diff makes this
-  visible (the unchanged Luxon declaration sits right next to the changed line), so a human
-  reviewer is likely to catch it, but the tool doesn't flag it automatically yet.
+Milestone 3's hand-checking surfaced two risks that were left as documented risk rather than
+fixed, because catching this class of drift systematically is exactly what the Validation
+harness is for. Both are now flagged automatically by `validate`, plus a third the battery
+found on its own:
+
+- **Cross-site coherence.** A usage site can be confidently classified and rewritten even
+  when the variable it operates on was left un-rewritten (`AMBIGUOUS`) at its own origin.
+  The **coherence checker** (`packages/core/src/coherence.ts`) flags this: running `validate`
+  against the fixtures reports 3 warnings, all in `fixtures/luxon/05-diff-duration.ts` (both
+  `start` and `end` feeding `end.diff(start, 'days').days` → `end.since(start).total('days')`)
+  and `06-reassignment.ts` (`dt.setZone('utc')` depending on the un-rewritten
+  `dt.plus({ days: 1 })`). It's a heuristic (identifier-token matching per file, not real
+  dataflow/scope resolution), not a real dataflow graph — documented in the module itself.
 - **`Temporal.Instant.from(...)` / `Temporal.ZonedDateTime.from(...)` assume an offset the
   source string may not have.** Both throw at runtime if the ISO string lacks a UTC
-  offset/bracketed zone; Luxon's `fromISO`/`setZone` don't require one. This mainly affects the
-  `Instant` (medium-confidence, comparison-based) and `ZonedDateTime` classifications.
+  offset/bracketed zone; Luxon's `fromISO`/`setZone` don't require one. The **execution-based
+  battery** (`packages/adapter-luxon/src/battery.ts`) confirms this by actually running both
+  sides: offset-less seeds for `Instant` and `ZonedDateTime` disagree (the new side throws,
+  the old side doesn't), and separately every realistic `ZonedDateTime` seed disagrees
+  regardless of offset, because `withTimeZone` never embeds the bracketed IANA zone
+  `Temporal.ZonedDateTime.from` requires.
+- **New: `Temporal.PlainDate.from(...)` throws on a calendar-invalid date** (e.g. Feb 29 in a
+  non-leap year), where Luxon's `fromISO` instead returns a non-throwing value with
+  `isValid: false`. Not previously documented — the battery found this on its own.
 
-Both are real, not hypothetical — see `fixtures/luxon/05-diff-duration.ts`,
-`06-reassignment.ts`, `02-parse-and-compare.ts`, and `04-timezone.ts`. They're left as
-documented risk rather than fixed now because catching exactly this class of drift
-systematically is what Module 4 (Validation harness) is for.
+See `fixtures/luxon/05-diff-duration.ts`, `06-reassignment.ts`, `02-parse-and-compare.ts`, and
+`04-timezone.ts` for the coherence examples, and `packages/adapter-luxon/src/battery.ts` for
+the full seed list backing the execution-based findings.
 
 ## Packages
 
@@ -86,12 +97,16 @@ pnpm -r test
 # from the repo root, after building
 node packages/cli/dist/index.js scan fixtures/luxon --json report.json
 node packages/cli/dist/index.js plan fixtures/luxon --json plan.json
+node packages/cli/dist/index.js validate fixtures/luxon --json validate.json
 ```
 
 `scan` prints a per-library/per-file usage summary and optionally writes the raw
-`UsageSite[]` JSON. `plan` runs the full scan → classify → rewrite pipeline and prints a
-unified diff per file plus the manual-review list, as a dry run — it never writes to disk.
-`apply` (actually writing the rewrite to disk, gated on validation) doesn't exist yet.
+`UsageSite[]` JSON. `plan` runs the full scan → classify → rewrite pipeline, prints a unified
+diff per file plus the manual-review list and the coherence warnings, as a dry run — it never
+writes to disk. `validate` runs the same pipeline's coherence check plus the adapter's
+execution-based edge-case battery (DST, leap years, boundaries — the battery is independent of
+the scanned path, since it tests the adapter's mapping table itself, not anything found by the
+scan). `apply` (actually writing the rewrite to disk, gated on validation) doesn't exist yet.
 
 ## Development
 

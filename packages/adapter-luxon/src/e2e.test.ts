@@ -1,7 +1,12 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { classifyUsageSites, runRewriter, scanProject } from '@temporal-migrate/core';
+import {
+  checkCoherence,
+  classifyUsageSites,
+  runRewriter,
+  scanProject,
+} from '@temporal-migrate/core';
 import { luxonAdapter } from './index.js';
 
 const FIXTURES_DIR = path.resolve(
@@ -98,5 +103,35 @@ describe('end-to-end: scan -> classify -> luxonAdapter -> runRewriter on the fix
       expect(rewrittenIds.has(site.id) && manualIds.has(site.id)).toBe(false);
       expect(rewrittenIds.has(site.id) || manualIds.has(site.id)).toBe(true);
     }
+  });
+});
+
+describe('checkCoherence over the fixture corpus', () => {
+  const warnings = checkCoherence(sites, result);
+
+  function reasonFor(fileName: string, chainText: string, dependsOnVariable: string) {
+    const site = sites.find((s) => s.file.endsWith(fileName) && s.chainText === chainText);
+    return warnings.find(
+      (w) => w.usageSiteId === site?.id && w.dependsOnVariable === dependsOnVariable,
+    );
+  }
+
+  it("flags both operands of the 05-diff-duration.ts rewrite — the README's own documented example", () => {
+    const start = reasonFor('05-diff-duration.ts', "end.diff(start, 'days').days", 'start');
+    const end = reasonFor('05-diff-duration.ts', "end.diff(start, 'days').days", 'end');
+    expect(start).toBeDefined();
+    expect(end).toBeDefined();
+    expect(start?.reason).toContain('DateTime.fromISO(a)');
+    expect(end?.reason).toContain('DateTime.fromISO(b)');
+  });
+
+  it('flags the 06-reassignment.ts setZone rewrite depending on its un-rewritten .plus(...) origin', () => {
+    const warning = reasonFor('06-reassignment.ts', "dt.setZone('utc')", 'dt');
+    expect(warning).toBeDefined();
+    expect(warning?.reason).toContain('dt.plus({ days: 1 })');
+  });
+
+  it('produces exactly these 3 warnings across the whole fixture corpus, and none for the other 9 rewritten sites', () => {
+    expect(warnings).toHaveLength(3);
   });
 });

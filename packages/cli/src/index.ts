@@ -2,13 +2,17 @@
 import { writeFileSync } from 'node:fs';
 import { Command } from 'commander';
 import {
+  checkCoherence,
   classifyUsageSites,
   runRewriter,
+  runValidationBattery,
   scanProject,
   summarizeUsageSites,
+  type CoherenceWarning,
   type RewriteResult,
   type ScanSummary,
   type UsageSite,
+  type ValidationMismatch,
 } from '@temporal-migrate/core';
 import { luxonAdapter } from '@temporal-migrate/adapter-luxon';
 
@@ -56,8 +60,11 @@ program
       classifications,
       adapter: luxonAdapter,
     });
+    const coherenceWarnings = checkCoherence(usageSites, result);
 
     printPlan(usageSites, result);
+    console.log('\nCoherence warnings (rewritten sites depending on an un-rewritten origin):');
+    printCoherenceWarnings(usageSites, coherenceWarnings);
 
     if (opts.json) {
       const byId = new Map(usageSites.map((s) => [s.id, s]));
@@ -68,11 +75,72 @@ program
           file: byId.get(f.usageSiteId)?.file,
           chainText: byId.get(f.usageSiteId)?.chainText,
         })),
+        coherenceWarnings,
       };
       writeFileSync(opts.json, JSON.stringify(payload, null, 2), 'utf-8');
       console.log(`\nWrote plan to ${opts.json}`);
     }
   });
+
+program
+  .command('validate')
+  .description(
+    'Run the Milestone 4 validation harness: coherence check on a plan, plus the luxon ' +
+      "adapter's execution-based edge-case battery (DST, leap years, boundaries)",
+  )
+  .argument('[path]', 'path to scan', '.')
+  .option('--json <file>', 'write the coherence warnings + battery findings as JSON to this file')
+  .action((targetPath: string, opts: { json?: string }) => {
+    const usageSites = scanProject({ rootDir: targetPath });
+    const classifications = classifyUsageSites(usageSites);
+    const result = runRewriter({
+      rootDir: targetPath,
+      sites: usageSites,
+      classifications,
+      adapter: luxonAdapter,
+    });
+    const coherenceWarnings = checkCoherence(usageSites, result);
+    const batteryFindings = runValidationBattery(luxonAdapter);
+
+    console.log(`Coherence warnings for ${targetPath}:`);
+    printCoherenceWarnings(usageSites, coherenceWarnings);
+
+    console.log('\nAdapter mapping health (luxon) — independent of the scanned path:');
+    printBatteryFindings(batteryFindings);
+
+    if (opts.json) {
+      writeFileSync(
+        opts.json,
+        JSON.stringify({ coherenceWarnings, batteryFindings }, null, 2),
+        'utf-8',
+      );
+      console.log(`\nWrote validation results to ${opts.json}`);
+    }
+  });
+
+function printCoherenceWarnings(sites: UsageSite[], warnings: CoherenceWarning[]): void {
+  if (warnings.length === 0) {
+    console.log('No coherence warnings.');
+    return;
+  }
+  const byId = new Map(sites.map((s) => [s.id, s]));
+  for (const warning of warnings) {
+    const site = byId.get(warning.usageSiteId);
+    console.log(`  ${site?.file ?? '(unknown file)'} :: ${site?.chainText ?? warning.usageSiteId}`);
+    console.log(`    ${warning.reason}`);
+  }
+}
+
+function printBatteryFindings(findings: ValidationMismatch[]): void {
+  if (findings.length === 0) {
+    console.log('No mismatches.');
+    return;
+  }
+  for (const finding of findings) {
+    console.log(`  [${finding.caseId}] ${finding.seedDescription}`);
+    console.log(`    ${finding.reason}`);
+  }
+}
 
 function printPlan(sites: UsageSite[], result: RewriteResult): void {
   const rewrittenCount = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
