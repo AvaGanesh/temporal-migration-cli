@@ -12,9 +12,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "diff": "^7.0.0",
     "ts-morph": "^24.0.0"
   },
   "devDependencies": {
+    "@types/diff": "^6.0.0",
     "typescript": "^5.6.3",
     "vitest": "^2.1.4"
   }
