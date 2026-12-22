@@ -107,6 +107,93 @@ export interface LibraryAdapter {
    * an AMBIGUOUS classification — those are filtered out first.
    */
   mapUsageSite(chain: ParsedCallChain, classification: Classification): MappingResult;
+  /**
+   * Module 4b (Validation harness) — optional so existing/test adapters that
+   * predate this feature (e.g. the inline fakeAdapter in rewriter.test.ts)
+   * remain valid without changes.
+   */
+  validationCases?: ValidationCase[];
+  getValidationGlobals?: () => ValidationGlobals;
+}
+
+/**
+ * Module 4a — Coherence checker output type.
+ *
+ * Flags a rewritten site that reads a variable whose own origin site was
+ * left unrewritten (AMBIGUOUS/manual-review) — the rewritten line would call
+ * a Temporal method on a value that's still the source library's type at
+ * runtime. See packages/core/src/coherence.ts for the (heuristic, not a
+ * real dataflow graph) detection logic.
+ */
+export interface CoherenceWarning {
+  type: 'coherence-warning';
+  /** The site that WAS rewritten. */
+  usageSiteId: string;
+  /** The origin site that was NOT rewritten. */
+  dependsOnUsageSiteId: string;
+  dependsOnVariable: string;
+  reason: string;
+}
+
+/**
+ * Module 4b — Validation harness (execution-based differential battery).
+ *
+ * Runs a canned battery of edge-case seeds through an adapter's own
+ * mapUsageSite to compare old-library vs. Temporal runtime behavior. Every
+ * expression executed here is built from literals the adapter itself
+ * defines (seeds + mapping output) — never from text scanned out of a real
+ * project — so this is isolated evaluation of a fixed, trusted battery.
+ */
+export interface ValidationGlobals {
+  /** Globals needed to evaluate the old-library expression, e.g. `{ DateTime }`. */
+  old: Record<string, unknown>;
+  /** Globals needed to evaluate the Temporal expression, e.g. `{ Temporal }`. */
+  new: Record<string, unknown>;
+}
+
+/** One seed-parameterized "old library" source of a value under test. */
+export interface ValidationOrigin {
+  classification: Classification;
+  buildChain: (seed: string) => ParsedCallChain;
+  buildOldExpression: (seed: string) => string;
+}
+
+export interface ValidationSeedCase {
+  description: string;
+  /** seeds[i] is forwarded to origins[i]; one seed per origin, in order. */
+  seeds: string[];
+}
+
+/**
+ * A single mapping shape to battery-test, expressed generically over N
+ * origins so e.g. Duration's two-operand (start/end) shape needs no special
+ * casing in the runner — just two entries in `origins`.
+ */
+export interface ValidationCase {
+  id: string;
+  description: string;
+  origins: ValidationOrigin[];
+  /** Combine each origin's already-mapped newText (in origins order) into the final chain to map once more. */
+  buildCombinedChain: (originNewTexts: string[]) => ParsedCallChain;
+  /** Classification used for the combined mapUsageSite call. */
+  classification: Classification;
+  combineOld: (originOldTexts: string[]) => string;
+  /** Text appended to each side's combined expression to read out a comparable value. */
+  observe: { old: string; new: string };
+  seedCases: ValidationSeedCase[];
+}
+
+export type ValidationOutcome =
+  { threw: true; errorName: string; message: string } | { threw: false; value: unknown };
+
+export interface ValidationMismatch {
+  type: 'validation-mismatch';
+  caseId: string;
+  seedDescription: string;
+  seeds: string[];
+  old: ValidationOutcome;
+  new: ValidationOutcome;
+  reason: string;
 }
 
 export interface FileDiff {

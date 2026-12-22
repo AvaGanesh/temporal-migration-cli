@@ -6,8 +6,7 @@
  * RewriteRule (the exact Temporal-equivalent text) or a ManualReviewFlag.
  *
  * Known limitations, deliberately left as manual-review or documented risk
- * rather than guessed at — the plan's Milestone 4 validation harness exists
- * specifically to catch what mechanical text mapping can't:
+ * rather than guessed at:
  *  - `Interval` has no direct Temporal equivalent.
  *  - Format/serialization methods (.toFormat, .toISO, ...) need format-token
  *    translation, which is Module 5 (Milestone 7), not implemented yet.
@@ -15,12 +14,15 @@
  *    bare `.unit` accessor matching the same unit (the exact shape our
  *    fixtures use); anything else is flagged rather than guessed.
  *  - `DateTime.fromISO(s).setZone(tz)` rewrites to
- *    `Temporal.ZonedDateTime.from(s).withTimeZone(tz)`, but Luxon's
- *    `setZone` re-displays an already-absolute instant in a new zone,
- *    while `Temporal.ZonedDateTime.from` requires `s` to already carry a
- *    UTC offset/bracketed zone. If it doesn't, this throws at runtime
- *    instead of silently misbehaving — a real but visible risk, left for
- *    the validation harness to catch systematically.
+ *    `Temporal.ZonedDateTime.from(s).withTimeZone(tz)`, but
+ *    `Temporal.ZonedDateTime.from` throws unless `s` already carries a
+ *    *bracketed* IANA zone identifier — a UTC offset alone isn't enough —
+ *    while Luxon's `fromISO`/`setZone` never require either. In practice
+ *    this means the rewrite throws for essentially any realistic `s`, not
+ *    just offset-less ones. See battery.ts's `fromISO-setZone-zonedDateTime`
+ *    case and `fromISO-instant` case (Milestone 4's validation harness),
+ *    which confirm this at runtime rather than leaving it as a hand-checked
+ *    claim.
  */
 import type {
   CallChainLink,
@@ -30,6 +32,7 @@ import type {
   ParsedCallChain,
   TemporalType,
 } from '@temporal-migrate/core';
+import { buildLuxonValidationCases, getLuxonValidationGlobals } from './battery.js';
 
 function rewrite(
   usageSiteId: string,
@@ -151,6 +154,8 @@ export const luxonAdapter: LibraryAdapter = {
   libraryName: 'luxon',
   mutatesInPlace: false,
   formatTokenDialect: 'luxon',
+  validationCases: buildLuxonValidationCases(),
+  getValidationGlobals: getLuxonValidationGlobals,
 
   mapUsageSite(chain: ParsedCallChain, classification: Classification): MappingResult {
     const guess = classification.guess;

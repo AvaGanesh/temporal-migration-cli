@@ -12,9 +12,11 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@temporal-migrate/core": "workspace:*"
+    "@temporal-migrate/core": "workspace:*",
+    "luxon": "^3.7.2"
   },
   "devDependencies": {
+    "@types/luxon": "^3.6.2",
     "typescript": "^5.6.3",
     "vitest": "^2.1.4"
   }
