@@ -61,4 +61,22 @@ describe('runValidationBattery(luxonAdapter) against real luxon + real temporal-
   it('produces exactly the 6 known mismatches and no others', () => {
     expect(findings).toHaveLength(6);
   });
+
+  it('agrees exactly on .toFormat(...) for PlainDate and PlainDateTime seeds, including a leap day and midnight', () => {
+    expect(findingFor('fromISO-toFormat-plainDate', 'leap day')).toBeUndefined();
+    expect(findingFor('fromISO-toFormat-plainDate', 'single-digit month and day')).toBeUndefined();
+    expect(
+      findingFor('fromISO-toFormat-plainDateTime', 'midnight, all-zero time fields'),
+    ).toBeUndefined();
+    expect(
+      findingFor('fromISO-toFormat-plainDateTime', 'single-digit hour/minute/second components'),
+    ).toBeUndefined();
+  });
+
+  it('agrees exactly on .toISODate() for PlainDate and PlainDateTime seeds', () => {
+    expect(findingFor('fromISO-toISODate-plainDate', 'leap day')).toBeUndefined();
+    expect(
+      findingFor('fromISO-toISODate-plainDateTime', 'time component truncated away by toISODate'),
+    ).toBeUndefined();
+  });
 });

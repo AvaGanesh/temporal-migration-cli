@@ -144,13 +144,39 @@ describe('luxonAdapter.mapUsageSite', () => {
     expect(result.type).toBe('manual-review');
   });
 
-  it('flags format/serialization methods for manual review (Module 5 not implemented yet)', () => {
+  it('translates .toFormat(...) with safelisted numeric tokens on a confidently-classified site', () => {
     const result = luxonAdapter.mapUsageSite(
       chain('DateTime', [
         { method: 'now', args: [] },
         { method: 'toFormat', args: ["'yyyy-MM-dd'"] },
       ]),
       classification('PlainDate'),
+    );
+    expect(result).toMatchObject({
+      type: 'rewrite',
+      newText:
+        "`${String(Temporal.Now.plainDateISO().year).padStart(4, '0')}-${String(Temporal.Now.plainDateISO().month).padStart(2, '0')}-${String(Temporal.Now.plainDateISO().day).padStart(2, '0')}`",
+    });
+  });
+
+  it('flags .toFormat(...) with an unsupported token (e.g. locale-dependent month name) for manual review', () => {
+    const result = luxonAdapter.mapUsageSite(
+      chain('DateTime', [
+        { method: 'now', args: [] },
+        { method: 'toFormat', args: ["'MMMM yyyy'"] },
+      ]),
+      classification('PlainDate'),
+    );
+    expect(result.type).toBe('manual-review');
+  });
+
+  it('flags remaining format/serialization methods for manual review — no exact Temporal equivalent', () => {
+    const result = luxonAdapter.mapUsageSite(
+      chain('DateTime', [
+        { method: 'now', args: [] },
+        { method: 'toISO', args: [] },
+      ]),
+      classification('Instant'),
     );
     expect(result.type).toBe('manual-review');
   });

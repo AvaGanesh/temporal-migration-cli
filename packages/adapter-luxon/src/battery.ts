@@ -21,6 +21,12 @@
  *    zone), `+1 month` end-of-month clamping, and the diff/since+total
  *    Duration mapping all agree between the two libraries — kept as
  *    regression anchors.
+ *  - `.toFormat(...)`/`.toISODate()` (Milestone 5) agree with Luxon exactly
+ *    for PlainDate/PlainDateTime seeds. Seeds are deliberately offset-less:
+ *    an offset-bearing seed would additionally exercise the already-documented
+ *    gap #2 (Luxon converts to the system zone on parse; `PlainDateTime.from`
+ *    never does), which is a separate, already-covered concern — mixing it in
+ *    here would make a toFormat-specific regression harder to read.
  */
 import { DateTime } from 'luxon';
 import { getTemporalValidationGlobal } from '@temporal-migrate/core';
@@ -195,6 +201,113 @@ export function buildLuxonValidationCases(): ValidationCase[] {
       seedCases: [
         { description: 'spans a year boundary', seeds: ["'2023-12-31'", "'2024-01-02'"] },
         { description: 'spans Feb in a leap year', seeds: ["'2024-02-01'", "'2024-03-01'"] },
+      ],
+    },
+    {
+      id: 'fromISO-toFormat-plainDate',
+      description: "DateTime.fromISO(seed).toFormat('yyyy-MM-dd') classified PlainDate",
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [
+              { method: 'fromISO', args: [seed] },
+              { method: 'toFormat', args: ["'yyyy-MM-dd'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromISO(${seed}).toFormat('yyyy-MM-dd')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'leap day', seeds: ["'2024-02-29'"] },
+        { description: 'single-digit month and day', seeds: ["'2024-03-05'"] },
+      ],
+    },
+    {
+      id: 'fromISO-toFormat-plainDateTime',
+      description:
+        "DateTime.fromISO(seed).toFormat('yyyy-MM-dd HH:mm:ss') classified PlainDateTime",
+      origins: [
+        {
+          classification: cls('PlainDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [
+              { method: 'fromISO', args: [seed] },
+              { method: 'toFormat', args: ["'yyyy-MM-dd HH:mm:ss'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromISO(${seed}).toFormat('yyyy-MM-dd HH:mm:ss')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'midnight, all-zero time fields', seeds: ["'2024-01-01T00:00:00.000'"] },
+        {
+          description: 'single-digit hour/minute/second components',
+          seeds: ["'2024-03-05T09:07:03.045'"],
+        },
+      ],
+    },
+    {
+      id: 'fromISO-toISODate-plainDate',
+      description: 'DateTime.fromISO(seed).toISODate() classified PlainDate',
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [
+              { method: 'fromISO', args: [seed] },
+              { method: 'toISODate', args: [] },
+            ],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromISO(${seed}).toISODate()`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [{ description: 'leap day', seeds: ["'2024-02-29'"] }],
+    },
+    {
+      id: 'fromISO-toISODate-plainDateTime',
+      description: 'DateTime.fromISO(seed).toISODate() classified PlainDateTime',
+      origins: [
+        {
+          classification: cls('PlainDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [
+              { method: 'fromISO', args: [seed] },
+              { method: 'toISODate', args: [] },
+            ],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromISO(${seed}).toISODate()`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [
+        {
+          description: 'time component truncated away by toISODate',
+          seeds: ["'2024-03-05T09:07:03.045'"],
+        },
       ],
     },
   ];

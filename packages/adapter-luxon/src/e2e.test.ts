@@ -86,14 +86,30 @@ describe('end-to-end: scan -> classify -> luxonAdapter -> runRewriter on the fix
     expect(diff).not.toMatch(/^\+.*\.hour/m);
   });
 
-  it('flags exactly the 10 AMBIGUOUS sites for manual review, and rewrites the other 11', () => {
+  it('translates .toFormat(...) into a template literal in 11, on a ZonedDateTime-classified chain', () => {
+    const diff = diffFor('11-format-token.ts');
+    expect(diff).toContain(
+      "`${String(Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').year).padStart(4, '0')}" +
+        "-${String(Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').month).padStart(2, '0')}" +
+        "-${String(Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').day).padStart(2, '0')}`",
+    );
+  });
+
+  it('translates .toISODate() into .toPlainDate().toString() in 12, on a ZonedDateTime-classified chain', () => {
+    const diff = diffFor('12-isodate.ts');
+    expect(diff).toContain(
+      "Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').toPlainDate().toString()",
+    );
+  });
+
+  it('flags exactly the 10 AMBIGUOUS sites for manual review, and rewrites the other 13', () => {
     const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
     expect(ambiguousCount).toBe(10);
     expect(result.manualReviewFlags).toHaveLength(10);
 
     const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
-    expect(totalRewritten).toBe(11);
-    expect(sites).toHaveLength(21);
+    expect(totalRewritten).toBe(13);
+    expect(sites).toHaveLength(23);
   });
 
   it('never lets a manual-review site slip into a rewrite, or vice versa', () => {
