@@ -37,11 +37,28 @@ function manualReviewReasonFor(fileName: string, chainText: string) {
 }
 
 describe('end-to-end: scan -> classify -> momentAdapter -> runRewriter on the fixtures', () => {
-  it('produces no FileDiff for files where every site is AMBIGUOUS (01, 03, 10)', () => {
-    for (const f of ['01-basic-now.ts', '03-chained-format.ts', '10-ambiguous-passthrough.ts']) {
+  it('produces no FileDiff for files where every site is AMBIGUOUS (01, 10)', () => {
+    for (const f of ['01-basic-now.ts', '10-ambiguous-passthrough.ts']) {
       expect(result.fileDiffs.find((fd) => fd.file.endsWith(f))).toBeUndefined();
     }
   });
+
+  it(
+    'Milestone 16: 03 now classifies confidently (PlainDate, via its own trailing ' +
+      ".format('YYYY-MM-DD') call's date-only tokens) but still produces no FileDiff — " +
+      "mutation-safety gating (Milestone 7) correctly declines the chain's .add(...) call, " +
+      "since its result here isn't reassigned back to 'moment' the same way",
+    () => {
+      expect(
+        result.fileDiffs.find((fd) => fd.file.endsWith('03-chained-format.ts')),
+      ).toBeUndefined();
+      const reason = manualReviewReasonFor(
+        '03-chained-format.ts',
+        "moment().add(7, 'day').format('YYYY-MM-DD')",
+      );
+      expect(reason).toContain('mutates in place');
+    },
+  );
 
   it(
     'rewrites both confidently-classified Instant sites in 02, and rewrites the bare `<` ' +
@@ -107,9 +124,9 @@ describe('end-to-end: scan -> classify -> momentAdapter -> runRewriter on the fi
     expect(diff).not.toMatch(/^\+.*\.hour\(\)/m);
   });
 
-  it('flags exactly the 5 AMBIGUOUS sites plus 2 mutation-gated sites for manual review, and rewrites the other 17', () => {
+  it('flags exactly the 4 AMBIGUOUS sites plus 3 mutation-gated sites for manual review, and rewrites the other 17', () => {
     const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
-    expect(ambiguousCount).toBe(5);
+    expect(ambiguousCount).toBe(4);
     expect(result.manualReviewFlags).toHaveLength(7);
 
     const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);

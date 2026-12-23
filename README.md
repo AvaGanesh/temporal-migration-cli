@@ -24,7 +24,7 @@ while treating anything ambiguous as a hard stop for manual review rather than a
 | Module                                 | Status                             | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | -------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Scanner                             | ✅ Luxon, Day.js, Moment, date-fns | Finds import bindings, climbs full call chains into one `UsageSite`, follows reassigned variables, tags `flowContext` signals. Adding a library is one entry in `LIBRARY_MATCHERS` — date-fns needed nothing beyond that: its named-function imports and bare function calls already fit the existing generic import/chain-root logic exactly, confirmed rather than assumed (see [Known Limitations](#known-limitations)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 2. Classifier                          | ✅ library-agnostic                | Heuristic rule set: `UsageSite[] → Classification[]`, everything not confidently matched is flagged `AMBIGUOUS`. Pure text/regex heuristics, untouched since Milestone 2 — every later adapter (Day.js, Moment, date-fns included) works within what it already detects rather than extending it. For date-fns this has real teeth: see [Known Limitations](#known-limitations).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 2. Classifier                          | ✅ library-agnostic                | Heuristic rule set: `UsageSite[] → Classification[]`, everything not confidently matched is flagged `AMBIGUOUS`. Pure text/regex heuristics, untouched from Milestone 2 through Milestone 15 — every adapter in between (Day.js, Moment, date-fns included) worked within what it already detected rather than extending it. **Milestone 16** finally extended it (trailing `.isBefore`/`.isAfter`/`.isSame` as a comparison signal, and a trailing `.format(...)`/`.toFormat(...)` literal's own tokens as a `PlainDate`/`PlainDateTime` signal) once `examples/` runs confirmed the Classifier, not the adapters, was the real ceiling on rewrite rate. For date-fns the text/regex design still has real teeth: see [Known Limitations](#known-limitations).                                                                                                                                                                                                                                                                                  |
 | 3. Adapter system + Rewriter           | ✅ Luxon, Day.js, Moment, date-fns | `ParsedCallChain → RewriteRule \| ManualReviewFlag` lookup table + ts-morph rewrite, unified diff per file. See [Known Limitations](#known-limitations). `runRewriter` filters `UsageSite`s to `site.library === adapter.libraryName` (Milestone 6) — needed the moment a second library existed to scan alongside the first. `ParsedCallChain.resultUsage` (Milestone 7) adds one more AST-derived fact — how a chain's own result is syntactically consumed — needed by Moment's mutation-safety gating. **Milestone 10** added a library-agnostic post-pass, `resolveComparisonRewrites`, that rewrites whole bare relational comparisons (`a < b` → `Temporal.X.compare(a, b) < 0`) wherever both sides trace to the same confidently-rewritten Temporal type, and downgrades to manual review otherwise. **Milestone 11** fixed `fromISO(s).setZone(tz)`/`dayjs(s).tz(tz)`'s construction to route through `Instant.from(...).toZonedDateTimeISO(...)` instead of the bracketed-zone-requiring `ZonedDateTime.from(...).withTimeZone(...)`. |
 | 4. Validation harness                  | ✅ Luxon, Day.js, Moment, date-fns | Two parts, both wired into the CLI's `validate --library <name>` command: a **coherence checker** (flags a rewritten site that reads a variable whose own origin was left un-rewritten) and an **execution-based battery** (runs real `luxon`/`dayjs`/`moment`/`date-fns` vs. real `Temporal` code over DST/leap-year/boundary seeds and reports disagreements). Findings in [Known Limitations](#known-limitations).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 5. Polyfill & format-token translation | ✅ Luxon, Day.js, Moment, date-fns | Polyfill injection was already covered by Milestone 3's import management (swaps the source-library import for `temporal-polyfill`'s `Temporal`, reference-counted). `.toFormat(...)`/`.format(...)` (a safelisted set of numeric tokens per library's own token dialect) and `.toISODate()` translate to exact Temporal equivalents, confirmed byte-for-byte against the real library by the Validation harness. Everything else format/serialization-shaped stays manual-review — confirmed, not assumed, to have no exact equivalent. Scoped adapter-only throughout: the Classifier is untouched, so a chain with no _other_ confident signal still falls through to `AMBIGUOUS` before ever reaching the translator.                                                                                                                                                                                                                                                                                                                        |
@@ -90,6 +90,54 @@ either produces a `ManualReviewFlag` or is caught by the Validation harness.
   is still classified `AMBIGUOUS` before the adapter is ever consulted, or uses a non-literal
   `dayjs.tz` argument this tool can't safely confirm — concrete, repo-specific evidence that the
   Classifier, not the adapters, is this tool's real ceiling on rewrite rate (see below).
+- **Milestone 16 — the Classifier itself, confirmed as the real ceiling, finally extended.**
+  Added two new signals: a trailing `.isBefore(...)`/`.isAfter(...)`/`.isSame(...)` call (the
+  same signal a bare `<`/`>` comparison already was) and a trailing `.format(...)`/`.toFormat(...)`
+  call's own literal format-string tokens, tokenized per-dialect (Moment/Day.js's `YYYY`/`DD`
+  vs. Luxon/date-fns's `yyyy`/`dd`) to distinguish `PlainDate` from `PlainDateTime`. Concretely
+  verified: `examples/moment-rocketchat` went from 11.5% (10/87) to 31.0% (27/87) rewritten,
+  `examples/dayjs-zenith-admin` from 9.1% (50/549) to 32.6% (179/549) — `examples/luxon-n8n` was
+  unaffected (Luxon has no `.isBefore`/`.isAfter`, and n8n's `.toFormat()` calls rarely carry a
+  bare literal). Building this surfaced three further real bugs, all fixed in the same pass:
+  (1) date-fns's functional `format(date, fmt)` shape has no adapter-side safety net the
+  chaining libraries get for free when `date` is itself a nested call expression (e.g.
+  `format(addDays(parseISO(iso), 7), 'yyyy-MM-dd')`) — the receiver is a separate, independently
+  scanned site whose rewrite status isn't checked, so classifying on the trailing tokens alone
+  risked `addDays(...).year` against a plain JS `Date` (`.year` is `undefined`, not a throw) —
+  fixed by declining to classify whenever the date-fns receiver contains any parentheses at all;
+  (2) `.isBefore`/`.isAfter`/`.isSame` rewrites replace a tightly-binding `CallExpression` with a
+  loosely-binding `BinaryExpression` (`compareFn(...) <op> 0`) — unparenthesized, a real
+  `!parsed.isBefore(threshold)` in `examples/dayjs-zenith-admin` crashed the tool (`ts-morph`
+  correctly refused the corrupt tree rather than mis-parenthesize it); confirmed **pre-existing
+  in Moment and date-fns since Milestones 7/9**, just never triggered before this real-world run
+  — fixed by wrapping all three adapters' comparison rewrites in defensive parentheses;
+  (3) `dayjs.tz(date, format, zone)`'s three-argument static form (an explicit parse format
+  between the date and zone) was silently mishandled by a naive two-element destructure that
+  treated the middle `format` string as the zone — fixed with an explicit argument-count guard.
+  See `examples/dayjs-zenith-admin/README.md` and `examples/moment-rocketchat/README.md` for the
+  full real-world diffs.
+
+### Found, not yet fixed (real bugs, flagged rather than silently shipped)
+
+- **Luxon's `fromISO(str, { zone, setZone })` inline options object is forwarded verbatim into
+  `Temporal.ZonedDateTime.from`'s second argument, which means something unrelated (overflow
+  behavior).** The existing `fromISO` dispatch only special-cases a _chained_ `.setZone(...)`
+  method call (Milestone 11); an options object passed directly as `fromISO`'s own second
+  argument was never handled, so the whole object gets joined straight into the Temporal call.
+  Found while investigating `examples/luxon-n8n`'s real
+  `DateTime.fromISO(dateString, { zone: defaultZone, setZone: true })` call; confirmed
+  pre-existing (reproduced with Milestone 15's changes reverted) — present since the published
+  `0.1.0` package. Not fixed in this pass; see `examples/luxon-n8n/README.md` for the full diff
+  and reasoning.
+- **Temporal has no `.isValid` property at all.** Confirmed directly (`z.isValid` is
+  `undefined`, not `false`, on `Temporal.ZonedDateTime`/`Instant`/etc.) — Luxon's whole
+  `fromX(...); if (result.isValid) { ... }` lenient-parsing idiom (real code in
+  `examples/luxon-n8n`, found while investigating the bug above) silently becomes an
+  always-falsy check after any constructor rewrite, changing control flow regardless of whether
+  parsing actually succeeded. Not specific to any one constructor mapping — every adapter's
+  constructors share this gap whenever downstream code reads `.isValid`. A real fix needs the
+  Coherence checker to recognize a rewritten site's `.isValid` being read downstream as its own
+  warning class — bigger, separate scope, not attempted here.
 
 ### Architectural, by design (not bugs — no fix planned)
 
@@ -109,9 +157,9 @@ either produces a `ManualReviewFlag` or is caught by the Validation harness.
   returns a non-throwing value with `isValid: false` — a real behavior difference the Validation
   harness surfaces (`packages/adapter-luxon/src/battery.ts`), not something a rewrite can paper
   over without changing error-handling semantics.
-- **The Classifier is pure text/regex, untouched since Milestone 2** — every adapter since then
-  works within what it already detects rather than extending it. This has real teeth for
-  date-fns specifically: every Classifier rule is built around literal dot-chain text (`.diff(`,
+- **The Classifier is pure text/regex** (Milestone 16 extended its rule set, but never gave it
+  AST/ts-morph access) — this has real teeth for date-fns specifically: every Classifier rule is
+  built around literal dot-chain text (`.diff(`,
   `.setZone(`, `.year`), and date-fns's functional style (`addDays(d, 7)`, never `d.addDays(7)`)
   has no dots to match at all. Of 10 usage sites across date-fns's 6 fixtures, exactly **1**
   reaches a confident classification, and even that one (`parsed < new Date()`) can't be
@@ -153,13 +201,17 @@ every item below:
 
 Gaps found specifically by running the real published package against real open-source
 repositories (`examples/`, not the fixture corpus) — see `examples/README.md` for the full
-writeup, including what Milestone 15 fixed from this same list: **Day.js**'s adapter still has
-no `.startOf`/`.endOf` mapping at `'hour'`/`'minute'`/`'second'` granularity, and doesn't
-recognize `dayjs.tz(date, format, zone)` (the three-argument static form with an explicit parse
-format). **date-fns** and **Moment** both share a cross-library gap: a bare `.diff(...)`
-classified `Duration` with no paired origin to anchor to (e.g. `moment(x).diff(Date.now())`) has
-no Temporal constructor to rewrite against — confirmed in both `examples/moment-rocketchat` and
-`examples/dayjs-zenith-admin`.
+writeup, including what Milestones 15 and 16 fixed from this same list: **Day.js**'s adapter
+still has no `.startOf`/`.endOf` mapping at `'hour'`/`'minute'`/`'second'` granularity, and
+doesn't recognize `dayjs.tz(date, format, zone)` (the three-argument static form with an
+explicit parse format). **date-fns** and **Moment** both share a cross-library gap: a bare
+`.diff(...)` classified `Duration` with no paired origin to anchor to (e.g.
+`moment(x).diff(Date.now())`) has no Temporal constructor to rewrite against — confirmed in both
+`examples/moment-rocketchat` and `examples/dayjs-zenith-admin`. Milestone 16's Classifier
+extension (not an adapter change) is what actually moved these two repos' rewrite rates —
+**Rocket.Chat** 11.5%→31.0%, **zenith-admin** 9.1%→32.6% — confirming the Classifier, not these
+remaining adapter gaps, was the dominant bottleneck; **n8n** (Luxon) stayed at 8.3%, unaffected
+by either Milestone 16 signal.
 
 ## Packages
 

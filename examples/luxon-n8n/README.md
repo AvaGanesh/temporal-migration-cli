@@ -66,3 +66,30 @@ work and was already present in the published `0.1.0` package.
 Not fixed in this pass — flagged here rather than silently shipped, pending a decision on
 scope (same `fromISO(str, { zone, setZone })` risk likely also affects a `.setZone()`-less,
 offset-less seed the same way Milestone 11 already fixed for the chained form).
+
+### A third, more fundamental finding: Temporal has no `.isValid` at all
+
+Looking at the surrounding code for the bug above surfaces something bigger. This exact real
+function tries five Luxon constructors in sequence, checking `.isValid` after each:
+
+```ts
+const fromJSDate = DateTime.fromJSDate(value, { zone: defaultZone });
+if (fromJSDate.isValid) {
+  return fromJSDate;
+}
+// ...fromHTTP, fromRFC2822, fromSQL, fromMillis, each the same shape
+```
+
+Confirmed directly: `Temporal.ZonedDateTime`/`Instant`/etc. have **no `.isValid` property at
+all** (`z.isValid` is `undefined`, not `false`) — Temporal's whole design is throw-or-succeed,
+never Luxon's lenient "return a non-throwing invalid object" style (the same root cause already
+documented in the root README's Known Limitations for `PlainDate.from` on a calendar-invalid
+date). Rewriting any of these five constructors leaves `if (rewritten.isValid)` **always
+falsy**, silently changing this function's control flow regardless of whether parsing actually
+succeeded — not a new bug in any one constructor mapping, but a gap in every one of them, and
+likely in every other adapter's constructors too, whenever downstream code checks `.isValid`.
+
+Not fixed in this pass. A real fix would need the Scanner/Coherence checker to recognize a
+rewritten site's `.isValid` being read downstream as its own class of coherence warning — a
+bigger, separate piece of work, flagged here rather than something this round's changes
+attempted to solve.

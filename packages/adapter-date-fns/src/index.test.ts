@@ -171,7 +171,7 @@ describe('dateFnsAdapter.mapUsageSite', () => {
       expect(result).toEqual({
         type: 'rewrite',
         usageSiteId: 'site-1',
-        newText: 'Temporal.PlainDate.compare(a, b) < 0',
+        newText: '(Temporal.PlainDate.compare(a, b) < 0)',
         requiresTemporalImport: true,
       });
     });
@@ -181,7 +181,7 @@ describe('dateFnsAdapter.mapUsageSite', () => {
         chain('isAfter', ['a', 'b']),
         classification('Instant'),
       );
-      expect(result).toMatchObject({ newText: 'Temporal.Instant.compare(a, b) > 0' });
+      expect(result).toMatchObject({ newText: '(Temporal.Instant.compare(a, b) > 0)' });
     });
 
     it('translates isEqual(a, b) via Temporal.<Type>.compare(...) === 0', () => {
@@ -189,7 +189,7 @@ describe('dateFnsAdapter.mapUsageSite', () => {
         chain('isEqual', ['a', 'b']),
         classification('PlainDateTime'),
       );
-      expect(result).toMatchObject({ newText: 'Temporal.PlainDateTime.compare(a, b) === 0' });
+      expect(result).toMatchObject({ newText: '(Temporal.PlainDateTime.compare(a, b) === 0)' });
     });
 
     it("translates isSameDay(a, b) via .equals(...) on each side's calendar date", () => {

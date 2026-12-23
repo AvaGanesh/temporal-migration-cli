@@ -357,7 +357,19 @@ function buildRewrite(
         `${fnName}(...) has no Temporal.compare mapped for ${guess}`,
       );
     const op = fnName === 'isBefore' ? '< 0' : fnName === 'isAfter' ? '> 0' : '=== 0';
-    return rewrite(usageSiteId, `${compareFn}(${a}, ${b}) ${op}`, compareFn.includes('Temporal.'));
+    // Parenthesized defensively: this replaces a CallExpression (binds as
+    // tightly as any operand, e.g. under a surrounding `!`), but the
+    // replacement text is a bare BinaryExpression — unparenthesized, a
+    // caller writing `!isBefore(a, b)` would get `!compareFn(...) < 0`,
+    // which parses as `(!compareFn(...)) < 0`, not `!(compareFn(...) < 0)`
+    // (confirmed a genuine, not hypothetical, tree-corruption risk — the
+    // identical bug, same fix, found in adapter-dayjs/adapter-moment via a
+    // real `!parsed.isBefore(threshold)` in examples/dayjs-zenith-admin).
+    return rewrite(
+      usageSiteId,
+      `(${compareFn}(${a}, ${b}) ${op})`,
+      compareFn.includes('Temporal.'),
+    );
   }
   if (fnName === 'isSameDay') {
     const [a, b] = args;

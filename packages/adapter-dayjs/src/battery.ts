@@ -20,6 +20,9 @@
  *    `dayjs.tz(seed, zone)` — the STATIC two-argument form, confirmed to have
  *    DIFFERENT (wall-clock-reinterpreting) semantics from the chained form
  *    above — also agrees exactly for an offset-less seed.
+ *  - Milestone 16: `.isBefore`/`.isAfter`/`.isSame` agree exactly with real
+ *    dayjs (confirmed identical semantics to Moment's, which already had
+ *    this mapping).
  */
 import dayjs from 'dayjs';
 import dayjsTimezone from 'dayjs/plugin/timezone.js';
@@ -390,6 +393,59 @@ export function buildDayjsValidationCases(): ValidationCase[] {
       observe: { old: '.valueOf()', new: '.epochMilliseconds' },
       seedCases: [
         { description: 'an offset-less wall-clock string', seeds: ["'2024-06-15T10:00:00'"] },
+      ],
+    },
+    {
+      id: 'dayjs-isBefore',
+      description:
+        "end.isBefore(start) classified PlainDate (two-origin, via Temporal.PlainDate.compare) — confirmed identical semantics to Moment's, which already had this mapping",
+      origins: [dayjsOrigin('PlainDate'), dayjsOrigin('PlainDate')],
+      buildCombinedChain: (newTexts) => ({
+        usageSiteId: 'battery',
+        rootText: newTexts[1]!,
+        links: [{ method: 'isBefore', args: [newTexts[0]!] }],
+      }),
+      classification: cls('PlainDate'),
+      combineOld: (oldTexts) => `${oldTexts[1]}.isBefore(${oldTexts[0]})`,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'earlier is before later', seeds: ["'2024-01-01'", "'2024-06-15'"] },
+        { description: 'later is not before earlier', seeds: ["'2024-06-15'", "'2024-01-01'"] },
+      ],
+    },
+    {
+      id: 'dayjs-isAfter',
+      description:
+        'end.isAfter(start) classified PlainDate (two-origin, via Temporal.PlainDate.compare)',
+      origins: [dayjsOrigin('PlainDate'), dayjsOrigin('PlainDate')],
+      buildCombinedChain: (newTexts) => ({
+        usageSiteId: 'battery',
+        rootText: newTexts[1]!,
+        links: [{ method: 'isAfter', args: [newTexts[0]!] }],
+      }),
+      classification: cls('PlainDate'),
+      combineOld: (oldTexts) => `${oldTexts[1]}.isAfter(${oldTexts[0]})`,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'later is after earlier', seeds: ["'2024-06-15'", "'2024-01-01'"] },
+      ],
+    },
+    {
+      id: 'dayjs-isSame',
+      description:
+        'end.isSame(start) classified PlainDate (two-origin, via Temporal.PlainDate.compare)',
+      origins: [dayjsOrigin('PlainDate'), dayjsOrigin('PlainDate')],
+      buildCombinedChain: (newTexts) => ({
+        usageSiteId: 'battery',
+        rootText: newTexts[1]!,
+        links: [{ method: 'isSame', args: [newTexts[0]!] }],
+      }),
+      classification: cls('PlainDate'),
+      combineOld: (oldTexts) => `${oldTexts[1]}.isSame(${oldTexts[0]})`,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'same date', seeds: ["'2024-06-15'", "'2024-06-15'"] },
+        { description: 'different dates', seeds: ["'2024-06-15'", "'2024-06-16'"] },
       ],
     },
   ];
