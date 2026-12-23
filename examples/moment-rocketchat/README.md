@@ -11,9 +11,10 @@ monorepo).
 ./reproduce.sh
 ```
 
-## Results (after Milestone 16)
+## Results (after Milestone 17)
 
-Run against `temporal-migrate` with the Milestone 16 Classifier improvements, 2026-12-23:
+Run against `temporal-migrate` with the Milestone 17 `.diff(...)` -> Duration anchoring fix,
+2026-12-23:
 
 ```
 Total usage sites: 87
@@ -21,34 +22,46 @@ By library: moment  87
 ```
 
 ```
-Rewritten: 27 usage site(s) across 7 files
-Needs manual review: 60 usage site(s)
+Rewritten: 30 usage site(s) across 13 files
+Needs manual review: 57 usage site(s)
 ```
 
-Coherence warnings: scale with the rewrite rate itself (more real rewrites, more real cross-site
-dependencies to review). Wall-clock time for the full `plan`: ~5s.
+Wall-clock time for the full `plan`: ~5s.
 
-**Rewrite rate went from 11.5% (10/87) to 31.0% (27/87)** after Milestone 16 taught the
-Classifier to recognize a trailing `.isBefore(...)`/`.isAfter(...)`/`.isSame(...)` call as the
-same signal a bare `<`/`>` comparison already was, and a trailing `.format(...)` call's own
-date-only tokens as a `PlainDate` signal. A real rewrite this unlocked:
+**Rewrite rate went from 11.5% (10/87, pre-Milestone-16) to 31.0% (27/87, Milestone 16) to 34.5%
+(30/87, Milestone 17).** Milestone 16's Classifier work is covered above; Milestone 17 fixed the
+`.diff(...)` -> `Duration` gap: `moment(x).diff(...)` was declining immediately at root
+construction (`Duration` has no Temporal "from" constructor of its own), even though `.diff(...)`
+is fundamentally epoch-based and doesn't need one — the root is now anchored as an `Instant`
+instead, and the `other` argument is resolved when it's a literal `Date.now()`/`new Date()` or an
+inline `moment(...)` call (no cross-site lookup attempted). A real rewrite this unlocked:
 
 ```diff
--		if (startOfInactivity < todayStartOfficeHours && endOfConversation < todayEndOfficeHours) {
-+		if ((Temporal.Instant.compare(startOfInactivity, todayStartOfficeHours) < 0) && (Temporal.Instant.compare(endOfConversation, todayEndOfficeHours) < 0)) {
+-			if (Math.abs(moment(lastPing.value).diff(Date.now())) < 1000 * 30) {
++			if (Math.abs(Math.trunc(Temporal.Instant.from(lastPing.value).since(Temporal.Now.instant()).total({ unit: 'milliseconds' }))) < 1000 * 30) {
 ```
 
-This same real file is also where Milestone 16 found and fixed a second bug: a real
-`!parsed.isBefore(threshold)`-shaped expression elsewhere in this repo (surfaced by the Day.js
-example, not this one, but the exact same unparenthesized-rewrite bug was pre-existing here too
-— see `examples/dayjs-zenith-admin/README.md` for the full story) would have crashed or silently
-mis-parenthesized without the defensive-parens fix now in place.
+This same pass also **removed** 4 previously-"rewritten" lines in this exact file
+(`processRoomAbandonment.ts`) — not a regression. `todayEndOfficeHours.diff(todayStartOfficeHours,
+'seconds')` used to rewrite to `todayEndOfficeHours.since(todayStartOfficeHours).total({ unit:
+'seconds', relativeTo: todayStartOfficeHours })`, even though `todayStartOfficeHours`/
+`todayEndOfficeHours` are themselves never rewritten (confirmed: this repo's own coherence
+warnings already flagged both as reading an un-rewritten origin) — code that would throw
+`TypeError: todayEndOfficeHours.since is not a function` the moment it ran, since they're still
+real `moment` objects at runtime. Declining these outright now (instead of rewriting-with-a
+-coherence-warning, the old safety net) is a deliberate, conservative tradeoff this tool makes
+everywhere `.diff(...)`'s own argument isn't a recognized literal or inline constructor call —
+see the root README's Known Limitations, and `examples/dayjs-zenith-admin/README.md` for the
+identical bug class caught there too.
 
 A representative sample of what's still manual review:
 
-- `moment(lastPing.value).diff(Date.now())` → _"no Temporal .from constructor mapped for
-  Duration"_ — a bare `.diff(x)` classified `Duration` directly has no Temporal constructor to
-  anchor to (see the root `examples/README.md`'s still-open gaps).
+- `endOfConversation.diff(todayStartOfficeHours, 'seconds')` → _"argument 'todayStartOfficeHours'
+  isn't a recognized literal... or an inline moment(...) call"_ — a bare identifier `other`,
+  needing the cross-site resolution this tool deliberately doesn't attempt.
+- `moment().diff(operation._updatedAt, 'days')` → _"needs a calendar anchor this tool can't
+  safely supply"_ — `'days'` isn't an exact-time unit; an `Instant`-anchored root has no calendar
+  to compute it against.
 - `moment.utc().format('YYYY-MM')` → _"moment referenced with no constructor call"_ — the
   static `moment.utc()` form (distinct from the chained `moment().utc()`) isn't recognized.
 - `moment().format('dddd:HH:mm:ss')` → _"unsupported .format(...) token 'dddd'"_ — the

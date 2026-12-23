@@ -196,45 +196,86 @@ export function buildMomentValidationCases(): ValidationCase[] {
       seedCases: [{ description: 'crosses a month boundary backward', seeds: ["'2024-01-01'"] }],
     },
     {
-      id: 'moment-diff-month-truncation',
+      // Milestone 17: moment(x).diff(y) classified Duration no longer
+      // declines outright at the root-dispatch stage (Duration has no
+      // Temporal "from" constructor of its own, but .diff(...) is
+      // fundamentally epoch-based, so the root is anchored as an Instant
+      // instead). Previously, this battery tested a shape — two
+      // INDEPENDENTLY-origin-rewritten PlainDate operands, combined into
+      // one chain with a calendar unit — that confirmed the underlying
+      // `.since().total({unit, relativeTo})` math works when `other` is
+      // itself already a calendar type, but that combined shape can never
+      // actually arise from real source scanning (a real .diff(...)
+      // argument is always raw, unrewritten source text — see
+      // resolveDiffOperand's own comment). Replaced with the shape that IS
+      // real: an inline `moment(seed)` operand, resolved the same way the
+      // chain's own root is — truncation-sensitive in both directions,
+      // using an exact-time unit (the only kind this tool now attempts).
+      id: 'moment-diff-instant-anchored-inline-operand',
       description:
-        "end.diff(start, 'month') classified PlainDate (two-origin, truncation-sensitive)",
-      origins: [momentOrigin('PlainDate'), momentOrigin('PlainDate')],
-      buildCombinedChain: (newTexts) => ({
-        usageSiteId: 'battery',
-        rootText: newTexts[1]!,
-        links: [{ method: 'diff', args: [newTexts[0]!, "'month'"] }],
-      }),
+        "moment(seed).diff(moment('...'), 'seconds') classified Duration — Instant-anchored " +
+        'root construction plus inline moment(...) operand resolution, truncation-sensitive',
+      origins: [
+        {
+          classification: cls('Duration'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'moment',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'diff', args: ["moment('2024-01-01T00:00:10.000Z')", "'seconds'"] },
+            ],
+          }),
+          buildOldExpression: (seed) =>
+            `moment(${seed}).diff(moment('2024-01-01T00:00:10.000Z'), 'seconds')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
       classification: cls('Duration'),
-      combineOld: (oldTexts) => `${oldTexts[1]}.diff(${oldTexts[0]}, 'month')`,
+      combineOld: passthroughOld,
       observe: { old: '', new: '' },
       seedCases: [
-        { description: 'non-whole month span, forward', seeds: ["'2024-01-01'", "'2024-03-15'"] },
         {
-          description: 'non-whole month span, reversed (negative)',
-          seeds: ["'2024-03-15'", "'2024-01-01'"],
+          description: 'non-whole-second span, forward (positive)',
+          seeds: ["'2024-01-01T00:00:15.500Z'"],
+        },
+        {
+          description: 'non-whole-second span, reversed (negative)',
+          seeds: ["'2024-01-01T00:00:04.500Z'"],
         },
       ],
     },
     {
+      // Milestone 17: .diff(...) with no unit argument defaults to
+      // milliseconds (unchanged from before) — now also exercising the
+      // Instant-anchored root plus an inline moment(...) operand (one of
+      // the recognized forms resolveDiffOperand resolves without any
+      // cross-site lookup; see also index.test.ts's direct coverage of
+      // the bare `Date.now()`/`new Date()` literal forms, which aren't
+      // battery-testable here since they aren't deterministic seeds).
       id: 'moment-diff-default-unit',
       description:
-        'end.diff(start) with no unit argument classified PlainDateTime (defaults to milliseconds)',
-      origins: [momentOrigin('PlainDateTime'), momentOrigin('PlainDateTime')],
-      buildCombinedChain: (newTexts) => ({
-        usageSiteId: 'battery',
-        rootText: newTexts[1]!,
-        links: [{ method: 'diff', args: [newTexts[0]!] }],
-      }),
-      classification: cls('Duration'),
-      combineOld: (oldTexts) => `${oldTexts[1]}.diff(${oldTexts[0]})`,
-      observe: { old: '', new: '' },
-      seedCases: [
+        'moment(seed).diff(moment(...)) with no unit argument classified Duration ' +
+        '(defaults to milliseconds)',
+      origins: [
         {
-          description: 'sub-second span',
-          seeds: ["'2024-01-01T00:00:00.100'", "'2024-01-01T00:00:00.900'"],
+          classification: cls('Duration'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'moment',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'diff', args: ["moment('2024-01-01T00:00:00.900Z')"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `moment(${seed}).diff(moment('2024-01-01T00:00:00.900Z'))`,
         },
       ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('Duration'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [{ description: 'sub-second span', seeds: ["'2024-01-01T00:00:00.100Z'"] }],
     },
     {
       id: 'moment-format-tokens',

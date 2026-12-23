@@ -40,12 +40,18 @@ describe('runValidationBattery(dayjsAdapter) against real dayjs + real temporal-
     expect(findingFor('dayjs-subtract-days', 'crosses a month boundary backward')).toBeUndefined();
   });
 
-  it('agrees on .diff(...) truncation toward zero, forward and reversed (negative)', () => {
+  it('agrees on .diff(...) truncation toward zero, forward and reversed (negative), with an Instant-anchored root and an inline dayjs(...) operand', () => {
     expect(
-      findingFor('dayjs-diff-month-truncation', 'non-whole month span, forward'),
+      findingFor(
+        'dayjs-diff-instant-anchored-inline-operand',
+        'non-whole-second span, forward (positive)',
+      ),
     ).toBeUndefined();
     expect(
-      findingFor('dayjs-diff-month-truncation', 'non-whole month span, reversed (negative)'),
+      findingFor(
+        'dayjs-diff-instant-anchored-inline-operand',
+        'non-whole-second span, reversed (negative)',
+      ),
     ).toBeUndefined();
   });
 

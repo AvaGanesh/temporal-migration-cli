@@ -106,36 +106,105 @@ describe('dayjsAdapter.mapUsageSite', () => {
     expect(result.type).toBe('manual-review');
   });
 
-  it('maps .diff(other, unit) to a truncated, relativeTo-qualified .since(...).total(...)', () => {
-    const result = dayjsAdapter.mapUsageSite(
-      chain('end', [{ method: 'diff', args: ['start', "'month'"] }]),
-      classification('Duration'),
-    );
-    expect(result).toEqual({
-      type: 'rewrite',
-      usageSiteId: 'site-1',
-      newText: "Math.trunc(end.since(start).total({ unit: 'months', relativeTo: start }))",
-      requiresTemporalImport: false,
-    });
-  });
+  it(
+    'Milestone 17: maps .diff(Date.now(), unit) to a truncated .since(...).total(...) ' +
+      '(exact-time units only — no relativeTo: confirmed an Instant cannot serve as ' +
+      "relativeTo, and exact units don't need it)",
+    () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('end', [{ method: 'diff', args: ['Date.now()', "'hour'"] }]),
+        classification('Duration'),
+      );
+      expect(result).toEqual({
+        type: 'rewrite',
+        usageSiteId: 'site-1',
+        newText: "Math.trunc(end.since(Temporal.Now.instant()).total({ unit: 'hours' }))",
+        requiresTemporalImport: true,
+      });
+    },
+  );
 
   it('defaults .diff(other) with no unit argument to milliseconds, matching dayjs', () => {
     const result = dayjsAdapter.mapUsageSite(
-      chain('end', [{ method: 'diff', args: ['start'] }]),
+      chain('end', [{ method: 'diff', args: ['new Date()'] }]),
       classification('Duration'),
     );
     expect(result).toMatchObject({
-      newText: "Math.trunc(end.since(start).total({ unit: 'milliseconds', relativeTo: start }))",
+      newText: "Math.trunc(end.since(Temporal.Now.instant()).total({ unit: 'milliseconds' }))",
     });
   });
 
   it("does not truncate .diff(other, unit, true) — dayjs's float mode", () => {
     const result = dayjsAdapter.mapUsageSite(
-      chain('end', [{ method: 'diff', args: ['start', "'day'", 'true'] }]),
+      chain('end', [{ method: 'diff', args: ['dayjs(start)', "'second'", 'true'] }]),
       classification('Duration'),
     );
     expect(result).toMatchObject({
-      newText: "end.since(start).total({ unit: 'days', relativeTo: start })",
+      newText: "end.since(Temporal.Instant.from(start)).total({ unit: 'seconds' })",
+    });
+  });
+
+  it('maps a bare dayjs() (the "now" shape) as .diff(...)\'s own argument', () => {
+    const result = dayjsAdapter.mapUsageSite(
+      chain('end', [{ method: 'diff', args: ['dayjs()', "'minute'"] }]),
+      classification('Duration'),
+    );
+    expect(result).toMatchObject({
+      newText: "Math.trunc(end.since(Temporal.Now.instant()).total({ unit: 'minutes' }))",
+    });
+  });
+
+  it("declines .diff(..., 'month') — a calendar unit needs a real anchor this tool can't safely supply on an Instant basis", () => {
+    const result = dayjsAdapter.mapUsageSite(
+      chain('end', [{ method: 'diff', args: ['Date.now()', "'month'"] }]),
+      classification('Duration'),
+    );
+    expect(result.type).toBe('manual-review');
+    expect((result as { reason: string }).reason).toContain('calendar anchor');
+  });
+
+  it("declines .diff(...) when the argument isn't a recognized literal or inline dayjs(...) call (e.g. a bare identifier) — no cross-site lookup here", () => {
+    const result = dayjsAdapter.mapUsageSite(
+      chain('end', [{ method: 'diff', args: ['start', "'hour'"] }]),
+      classification('Duration'),
+    );
+    expect(result.type).toBe('manual-review');
+    expect((result as { reason: string }).reason).toContain("isn't a recognized literal");
+  });
+
+  it(
+    'anchors dayjs(x).diff(...) as an Instant root rather than declining outright — ' +
+      '.diff(...) is fundamentally epoch-based, so the Duration guess alone no longer ' +
+      'blocks root construction',
+    () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('dayjs', [
+          { method: '', args: ['trendEnd'] },
+          { method: 'diff', args: ['Date.now()', "'hour'", 'true'] },
+        ]),
+        classification('Duration'),
+      );
+      expect(result).toEqual({
+        type: 'rewrite',
+        usageSiteId: 'site-1',
+        newText:
+          "Temporal.Instant.from(trendEnd).since(Temporal.Now.instant()).total({ unit: 'hours' })",
+        requiresTemporalImport: true,
+      });
+    },
+  );
+
+  it('maps bare dayjs().diff(...) through the NOW_CONSTRUCTOR root path', () => {
+    const result = dayjsAdapter.mapUsageSite(
+      chain('dayjs', [
+        { method: '', args: [] },
+        { method: 'diff', args: ['new Date()', "'second'"] },
+      ]),
+      classification('Duration'),
+    );
+    expect(result).toMatchObject({
+      newText:
+        "Math.trunc(Temporal.Now.instant().since(Temporal.Now.instant()).total({ unit: 'seconds' }))",
     });
   });
 

@@ -44,6 +44,23 @@ describe('end-to-end: scan -> classify -> momentAdapter -> runRewriter on the fi
   });
 
   it(
+    "Milestone 17: 04's end.diff(start, 'day') still declines, but now for a narrower, " +
+      "more honest reason — 'day' needs a calendar anchor this tool can't safely supply " +
+      '(the .diff(...) Instant-anchoring fix only covers exact-time units), not merely ' +
+      "because 'start'/'end' are themselves un-rewritten — producing no FileDiff at all, " +
+      'rather than the old since/total(...) rewrite that would have called .since() on ' +
+      'real, un-rewritten moment objects and thrown at runtime (see the removed coherence ' +
+      'test below for how that was only ever caught by a warning, not prevented)',
+    () => {
+      expect(
+        result.fileDiffs.find((fd) => fd.file.endsWith('04-diff-duration.ts')),
+      ).toBeUndefined();
+      const reason = manualReviewReasonFor('04-diff-duration.ts', "end.diff(start, 'day')");
+      expect(reason).toContain('calendar anchor');
+    },
+  );
+
+  it(
     'Milestone 16: 03 now classifies confidently (PlainDate, via its own trailing ' +
       ".format('YYYY-MM-DD') call's date-only tokens) but still produces no FileDiff — " +
       "mutation-safety gating (Milestone 7) correctly declines the chain's .add(...) call, " +
@@ -72,15 +89,6 @@ describe('end-to-end: scan -> classify -> momentAdapter -> runRewriter on the fi
       expect(diff).not.toMatch(/^\+.*parsed < today/m);
     },
   );
-
-  it('translates .diff(start, "day") into a truncated since/total in 04, without touching its AMBIGUOUS operands', () => {
-    const diff = diffFor('04-diff-duration.ts');
-    expect(diff).toContain(
-      "Math.trunc(end.since(start).total({ unit: 'days', relativeTo: start }))",
-    );
-    expect(diff).toContain('moment(a)');
-    expect(diff).toContain('moment(b)');
-  });
 
   it('translates a mutating .add(...) reassigned to the same name in 05, including the getter read', () => {
     const diff = diffFor('05-safe-reassignment.ts');
@@ -124,13 +132,13 @@ describe('end-to-end: scan -> classify -> momentAdapter -> runRewriter on the fi
     expect(diff).not.toMatch(/^\+.*\.hour\(\)/m);
   });
 
-  it('flags exactly the 4 AMBIGUOUS sites plus 3 mutation-gated sites for manual review, and rewrites the other 17', () => {
+  it('flags exactly the 4 AMBIGUOUS sites plus 4 mutation/calendar-anchor-gated sites for manual review, and rewrites the other 16', () => {
     const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
     expect(ambiguousCount).toBe(4);
-    expect(result.manualReviewFlags).toHaveLength(7);
+    expect(result.manualReviewFlags).toHaveLength(8);
 
     const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
-    expect(totalRewritten).toBe(17);
+    expect(totalRewritten).toBe(16);
     expect(sites).toHaveLength(24);
   });
 
@@ -147,13 +155,18 @@ describe('end-to-end: scan -> classify -> momentAdapter -> runRewriter on the fi
 describe('checkCoherence over the fixture corpus', () => {
   const warnings = checkCoherence(sites, result);
 
-  it('flags both operands of the 04-diff-duration.ts rewrite', () => {
-    const start = sites.find(
-      (s) => s.file.endsWith('04-diff-duration.ts') && s.chainText === "end.diff(start, 'day')",
-    );
-    const matches = warnings.filter((w) => w.usageSiteId === start?.id);
-    expect(matches.map((w) => w.dependsOnVariable).sort()).toEqual(['end', 'start']);
-  });
+  it(
+    "no longer has anything to flag for 04-diff-duration.ts's end.diff(start, 'day') — " +
+      'Milestone 17 declines that site outright (see e2e.test.ts) rather than generating ' +
+      'a rewrite and relying on a coherence warning as the only safety net',
+    () => {
+      const start = sites.find(
+        (s) => s.file.endsWith('04-diff-duration.ts') && s.chainText === "end.diff(start, 'day')",
+      );
+      const matches = warnings.filter((w) => w.usageSiteId === start?.id);
+      expect(matches).toHaveLength(0);
+    },
+  );
 
   it("independently catches 07's aliasing risk from a different angle: advanced.year() depends on the un-rewritten .add(...)", () => {
     const advancedRead = sites.find(
@@ -165,7 +178,7 @@ describe('checkCoherence over the fixture corpus', () => {
     expect(warning?.reason).toContain("dt.add(1, 'year')");
   });
 
-  it('produces exactly these 3 warnings across the whole fixture corpus', () => {
-    expect(warnings).toHaveLength(3);
+  it('produces exactly this 1 warning across the whole fixture corpus', () => {
+    expect(warnings).toHaveLength(1);
   });
 });

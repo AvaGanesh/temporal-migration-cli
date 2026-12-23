@@ -223,6 +223,47 @@ function safeLookup<T>(table: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+// .diff(...)'s calendar-based units (years/months/weeks/days) need a real
+// calendar anchor (a PlainDate/PlainDateTime/ZonedDateTime) as Duration's
+// `relativeTo` — confirmed directly: passing an Instant as `relativeTo`
+// throws ("Missing year"), so Milestone 17's Instant-anchored .diff(...)
+// rewrite (see buildRewrite) can only ever safely cover the exact-time
+// units below, where `relativeTo` isn't needed or valid at all.
+const EXACT_TIME_DURATION_KEYS = new Set(['hours', 'minutes', 'seconds', 'milliseconds']);
+
+/**
+ * Resolves .diff(...)'s own argument into a Temporal.Instant-typed
+ * expression, WITHOUT any cross-site lookup (this adapter only ever sees
+ * one usage site at a time — see mapUsageSite's MappingResult signature).
+ * Only recognizes shapes that need no information beyond their own text:
+ *  - `Date.now()` / `new Date()` (bare, no-arg): both exactly mean "now",
+ *    the same meaning as moment()'s own NOW_CONSTRUCTOR mapping.
+ *  - `moment()` (bare) or `moment(<arg>)` where `<arg>` itself contains no
+ *    parentheses: reuses the exact same FROM_CONSTRUCTOR/NOW_CONSTRUCTOR
+ *    assumption already relied on for this chain's own root — not a new
+ *    assumption. A nested-call argument (e.g. `moment(new Date(x))`) is
+ *    deliberately excluded: `Temporal.Instant.from(new Date(x))` was never
+ *    validated against a raw `Date` object argument, so this declines
+ *    rather than guess (confirmed via examples/moment-rocketchat: real
+ *    `moment(new Date(agentLastMessage.ts))` .diff(...) arguments exist).
+ * Anything else (a bare identifier, any other expression) is left
+ * unresolved — safely declining, exactly as every .diff(...) site already
+ * did before this rule existed, pending a real cross-site resolution pass
+ * (same heuristic resolveComparisonRewrites already uses for bare `<`/`>`).
+ */
+function resolveDiffOperand(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === 'Date.now()' || trimmed === 'new Date()') {
+    return 'Temporal.Now.instant()';
+  }
+  const inlineMatch = /^moment\(([^()]*)\)$/.exec(trimmed);
+  if (inlineMatch) {
+    const arg = inlineMatch[1]!.trim();
+    return arg.length === 0 ? 'Temporal.Now.instant()' : `Temporal.Instant.from(${arg})`;
+  }
+  return undefined;
+}
+
 function isMutationSafe(resultUsage: ResultUsage | undefined): boolean {
   return resultUsage === 'reassigned-same-name';
 }
@@ -399,7 +440,23 @@ function buildRewrite(
       if (!key) {
         return manualReview(usageSiteId, `unsupported .diff(...) unit '${unit}'`);
       }
-      const totalExpr = `${text}.since(${other}).total({ unit: '${key}', relativeTo: ${other} })`;
+      if (!EXACT_TIME_DURATION_KEYS.has(key)) {
+        return manualReview(
+          usageSiteId,
+          `.diff(..., '${unit}') needs a calendar anchor this tool can't safely supply — only exact-time units (hours/minutes/seconds/milliseconds) are translated`,
+        );
+      }
+      const otherExpr = resolveDiffOperand(other);
+      if (otherExpr === undefined) {
+        return manualReview(
+          usageSiteId,
+          `.diff(...)'s argument '${other}' isn't a recognized literal ('Date.now()'/'new Date()') or an inline moment(...) call — needs manual review`,
+        );
+      }
+      // No relativeTo: confirmed unneeded (and invalid — an Instant can't
+      // serve as relativeTo) for exact-time units on an Instant-based
+      // Duration (see EXACT_TIME_DURATION_KEYS's comment).
+      const totalExpr = `${text}.since(${otherExpr}).total({ unit: '${key}' })`;
       text = floatArgRaw === 'true' ? totalExpr : `Math.trunc(${totalExpr})`;
       i += 1;
       continue;
@@ -549,23 +606,37 @@ export const momentAdapter: LibraryAdapter = {
       if (!firstLink || firstLink.method !== '') {
         return manualReview(chain.usageSiteId, 'moment referenced with no constructor call');
       }
+      // Milestone 17: a chain classified Duration purely because it's
+      // terminated by .diff(...) has no Temporal "Duration" constructor to
+      // build the ROOT from — .diff(...) itself produces the Duration, but
+      // the receiver being diffed needs its own anchor type. .diff(...) is
+      // fundamentally an epoch-based operation in moment (confirmed:
+      // moment(x).diff(y) depends only on each side's underlying instant,
+      // never on timezone/display mode), so the root is anchored as an
+      // Instant regardless of the overall Duration guess, and the .diff(
+      // ...) link handler below produces the actual Duration from there.
+      const rootGuess: TemporalType =
+        guess === 'Duration' && rest[0]?.method === 'diff' ? 'Instant' : guess;
       if (firstLink.args.length === 0) {
-        const ctor = NOW_CONSTRUCTOR[guess];
-        if (!ctor) {
-          return manualReview(chain.usageSiteId, `no Temporal.Now constructor mapped for ${guess}`);
-        }
-        return buildRewrite(chain.usageSiteId, ctor, rest, guess, chain.resultUsage);
-      }
-      if (firstLink.args.length === 1) {
-        const ctor = FROM_CONSTRUCTOR[guess];
+        const ctor = NOW_CONSTRUCTOR[rootGuess];
         if (!ctor) {
           return manualReview(
             chain.usageSiteId,
-            `no Temporal .from constructor mapped for ${guess}`,
+            `no Temporal.Now constructor mapped for ${rootGuess}`,
+          );
+        }
+        return buildRewrite(chain.usageSiteId, ctor, rest, rootGuess, chain.resultUsage);
+      }
+      if (firstLink.args.length === 1) {
+        const ctor = FROM_CONSTRUCTOR[rootGuess];
+        if (!ctor) {
+          return manualReview(
+            chain.usageSiteId,
+            `no Temporal .from constructor mapped for ${rootGuess}`,
           );
         }
         const newRoot = `${ctor}(${firstLink.args[0]})`;
-        return buildRewrite(chain.usageSiteId, newRoot, rest, guess, chain.resultUsage);
+        return buildRewrite(chain.usageSiteId, newRoot, rest, rootGuess, chain.resultUsage);
       }
       return manualReview(
         chain.usageSiteId,

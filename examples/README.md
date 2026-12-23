@@ -14,8 +14,8 @@ pulling an entire multi-hundred-MB monorepo) and re-runs the real published CLI 
 
 | Library | Repo                                                                                                      | Real usage sites found | Rewritten             | Rewrite rate |
 | ------- | --------------------------------------------------------------------------------------------------------- | ---------------------- | --------------------- | ------------ |
-| Moment  | [RocketChat/Rocket.Chat](https://github.com/RocketChat/Rocket.Chat), `apps/meteor/server`                 | 87                     | 27 (across 7 files)   | 31.0%        |
-| Day.js  | [iwangbowen/zenith-admin](https://github.com/iwangbowen/zenith-admin), `packages/{web,server,shared}/src` | 549                    | 179 (across 66 files) | 32.6%        |
+| Moment  | [RocketChat/Rocket.Chat](https://github.com/RocketChat/Rocket.Chat), `apps/meteor/server`                 | 87                     | 30 (across 13 files)  | 34.5%        |
+| Day.js  | [iwangbowen/zenith-admin](https://github.com/iwangbowen/zenith-admin), `packages/{web,server,shared}/src` | 549                    | 178 (across 67 files) | 32.4%        |
 | Luxon   | [n8n-io/n8n](https://github.com/n8n-io/n8n), `packages/workflow`                                          | 84                     | 7 (across 2 files)    | 8.3%         |
 
 Each example's own `README.md` has the full breakdown: timing, representative manual-review
@@ -106,15 +106,58 @@ little use of `.toFormat(...)` chains — the two signals Milestone 16 added. Mo
 Day.js's far larger gains confirm the Classifier really was the dominant bottleneck for those
 two, exactly as Milestone 15's asymmetry predicted.
 
+## Finding #4: the `.diff(...)` -> Duration gap, and a hidden correctness bug behind it (Milestone 17)
+
+Both Moment's and Day.js's "still manual review" samples kept surfacing the same root cause:
+`moment(x).diff(...)`/`dayjs(x).diff(...)` was declining at the very first step —
+`classification.guess` is always `Duration` for any chain containing `.diff(`, but `Duration` has
+no Temporal "from" constructor to build the chain's ROOT from. `.diff(...)` is fundamentally
+epoch-based (confirmed: `moment(x).diff(y)` depends only on each side's underlying instant, never
+timezone/display mode), so the root is now anchored as an `Instant` instead whenever `.diff(...)`
+is the first call after the constructor — unblocking the `.diff(...)` link handler itself, which
+now also resolves its own argument when it's a literal `Date.now()`/`new Date()` or an inline
+`moment(...)`/`dayjs(...)` call (no cross-site lookup attempted; a bare identifier argument still
+correctly declines).
+
+Making this dispatch path reachable for the first time also exposed a second, more serious issue
+hiding behind it: `.diff(...)`'s own math (`.since(other).total({ unit, relativeTo: other })`)
+unconditionally supplied `other` as `relativeTo` — but `relativeTo` must be a calendar type
+(`PlainDate`/`PlainDateTime`/`ZonedDateTime`), and confirmed directly, passing an `Instant` throws
+(`"Missing year"`). Worse: in both real repos, several already-"working" `.diff(...)` rewrites
+turned out to be calling `.since()` on a receiver or operand that was _itself never rewritten_ —
+still a real `moment`/`dayjs` object at runtime, which has no `.since()` method at all. These
+would throw `TypeError` the instant the generated code actually ran; the only safety net was an
+easy-to-miss coherence warning. Fixed by restricting the Instant-anchored path to exact-time units
+(hours/minutes/seconds/milliseconds — the ones that never need `relativeTo`) and declining
+outright, rather than rewriting-with-a-warning, whenever `.diff(...)`'s own argument isn't one of
+the recognized, verifiably-safe shapes above.
+
+**Concrete, honest result:**
+
+| Library | Before Milestone 17 | After           | Net rewrites                                   |
+| ------- | ------------------- | --------------- | ---------------------------------------------- |
+| Moment  | 31.0% (27/87)       | 34.5% (30/87)   | +7 new, −4 corrected-to-decline                |
+| Day.js  | 32.6% (179/549)     | 32.4% (178/549) | +3 new, −4 corrected-to-decline                |
+| Luxon   | 8.3% (7/84)         | 8.3% (7/84)     | unchanged (no `.diff(...)` in the real sample) |
+
+Day.js's rewrite _count_ went down — not a regression. Every one of the 8 corrected-to-decline
+sites (4 in each repo) was the throwing-code bug above; the tool is now more conservative in
+exchange for never generating code confirmed to crash. See each library's own README for the
+exact diffs.
+
 ## Still-open gaps (not yet fixed, honestly documented)
 
 - **Day.js**: `.startOf`/`.endOf` at `'hour'`/`'minute'`/`'second'` granularity (only
   `'day'`/`'month'`/`'year'` are mapped) — real code in zenith-admin uses `'hour'` granularity.
   `dayjs.tz(date, format, zone)` (the three-argument static form with an explicit parse format)
   isn't recognized at all.
-- **Moment and date-fns** share a cross-library gap: a bare `.diff(...)` classified `Duration`
-  with no paired origin to anchor to (e.g. `moment(x).diff(Date.now())`) has no Temporal
-  constructor to rewrite against.
+- **`.diff(...)`'s argument has no cross-site resolution.** A bare identifier argument (e.g.
+  `dayjs(x).diff(someVar, 'hour')`) always declines, even on the real occasions `someVar` was
+  itself safely, independently rewritten elsewhere in the same file — this tool has no dataflow
+  graph to confirm that (same limitation the Coherence checker's own docs already describe).
+- **`.diff(...)` chains with an intervening call before it** (e.g.
+  `dayjs(x).startOf('day').diff(y, 'day')`) still decline at root construction — Milestone 17's
+  Instant-anchoring only applies when `.diff(...)` is the very first call after the constructor.
 - **Coherence warnings** (a rewritten site depending on an un-rewritten origin) scale with the
   rewrite rate itself — more real rewrites means more real cross-site dependencies to review by
   hand; `plan`'s own coherence-warning output is where to look next on any of these three repos.

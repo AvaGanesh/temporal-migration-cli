@@ -54,7 +54,9 @@ Needs manual review: 499 usage site(s)
 ```
 
 Coherence warnings: 7. Wall-clock time for the full `plan`: ~45s (549 real sites, by far the
-largest corpus of the three examples — still a one-shot planning run, not a hot path).
+largest corpus of the three examples — still a one-shot planning run, not a hot path). See
+Milestone 17 below for the current numbers (178/549, 32.4%) — the sections below are left in
+their original form since each documents a distinct, still-relevant finding.
 
 ## Milestone 15 fixed two adapter gaps — with no visible change in the numbers (yet)
 
@@ -105,13 +107,42 @@ rewritten site but left un-rewritten at its own origin):
 +      return parsed.isValid() && !(Temporal.Instant.compare(parsed, threshold) < 0);
 ```
 
+## Milestone 17: the `.diff(...)` -> Duration gap, fixed and measured here too
+
+`dayjs(x).diff(...)` was declining immediately at root construction — `Duration` has no Temporal
+"from" constructor of its own, even though `.diff(...)` is fundamentally epoch-based and doesn't
+need one. The root is now anchored as an `Instant` instead, and `.diff(...)`'s own argument is
+resolved when it's a literal `Date.now()`/`new Date()` or an inline `dayjs(...)` call. A real
+rewrite this unlocked here:
+
+```diff
+-  return Math.max(0, dayjs(end).diff(dayjs(start), 'second'));
++  return Math.max(0, Math.trunc(Temporal.Instant.from(end).since(Temporal.Instant.from(start)).total({ unit: 'seconds' })));
+```
+
+**Net rewrite rate across this repo moved from 32.6% (179/549) to 32.4% (178/549)** — a small net
+_decrease_, despite 3 genuine new unlocks like the one above (`import-jobs.ts`,
+`diagnostics-model.ts`, `format.ts`). The reason: this same pass also removed 4 previously
+-"rewritten" `.diff(...)` sites elsewhere in this repo that were the exact throwing-code bug
+Milestone 17 exists to eliminate — e.g. `report-query-capacity.service.ts`'s
+`nextDay.diff(local, 'second')` used to rewrite to `nextDay.since(local).total({ unit: 'seconds',
+relativeTo: local })` even though `nextDay` is never itself rewritten (still a real `dayjs`
+object at runtime, since it's derived via `.add(...).startOf(...)` rather than being its own
+confidently-classified usage site) — code that would throw the moment it ran. Declining these
+now, rather than rewriting-with-a-coherence-warning, is a deliberate, conservative tradeoff: this
+tool has no cross-site lookup to confirm an identifier argument is safe, so it doesn't try.
+
 A representative sample of what's still manual review:
 
 - `dayjs().tz(APP_TIME_ZONE).format(DATE_FORMAT)` → _"unsupported .format(...) token 'A'"_ (the
   AM/PM marker — not in the safelisted numeric token set).
-- `dayjs(trendEnd).diff(trendStart, 'hour', true)` → _"no Temporal .from constructor mapped for
-  Duration"_ — same root cause as the Rocket.Chat example: `.diff(...)` classified `Duration`
-  directly has no Temporal constructor to anchor to.
+- `dayjs(trendEnd).diff(trendStart, 'hour', true)` → _"argument 'trendStart' isn't a recognized
+  literal... or an inline dayjs(...) call"_ — a bare identifier `other`, needing the cross-site
+  resolution this tool deliberately doesn't attempt.
+- `dayjs(range[1]).startOf('day').diff(dayjs(range[0]).startOf('day'), 'day')` → still declines
+  at root construction — the chain is terminated by `.startOf(...)` before `.diff(...)` ever
+  runs, so Milestone 17's Instant-anchoring (which only applies when `.diff(...)` is the very
+  first link after the constructor) doesn't reach it; `'day'` is also a calendar unit regardless.
 - `dayjs.tz(sixDaysAgoDate, APP_TIME_ZONE)` → the static form's `date` argument is a variable,
   not a literal — still the one case this tool won't guess at.
 
