@@ -1,6 +1,6 @@
 {
   "name": "temporal-migrate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Scan a JS/TS codebase for Moment/date-fns/Day.js/Luxon usage, classify it by Temporal type, and rewrite call sites to the Temporal API.",
   "keywords": [
     "temporal",
