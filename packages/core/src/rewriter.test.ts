@@ -261,3 +261,196 @@ describe('runRewriter (mechanics, via a fake adapter)', () => {
     );
   });
 });
+
+describe('resolveComparisonRewrites (Milestone 10 — bare relational comparisons), via runRewriter', () => {
+  // Distinguishes the compare()-function chosen (which keys off classification.guess)
+  // from the rewritten text itself (which keys off this adapter's own naming) — so a
+  // test asserting `Temporal.Instant.compare(...)` is checking the real decision logic,
+  // not just echoing back a hardcoded 'FAKE_NOW()' string.
+  const fakeComparisonAdapter: LibraryAdapter = {
+    libraryName: 'luxon',
+    mutatesInPlace: false,
+    formatTokenDialect: 'none',
+    mapUsageSite(chain, classification) {
+      if (classification.guess === 'AMBIGUOUS') {
+        return { type: 'manual-review', usageSiteId: chain.usageSiteId, reason: 'test: ambiguous' };
+      }
+      return {
+        type: 'rewrite',
+        usageSiteId: chain.usageSiteId,
+        newText: `FAKE_${classification.guess.toUpperCase()}()`,
+        requiresTemporalImport: true,
+      };
+    },
+  };
+
+  function withTempDir(files: Record<string, string>, run: (dir: string) => void): void {
+    const dir = mkdtempSync(path.join(tmpdir(), 'temporal-migrate-comparison-test-'));
+    try {
+      for (const [name, content] of Object.entries(files)) {
+        writeFileSync(path.join(dir, name), content, 'utf-8');
+      }
+      run(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  function classify(sites: { id: string }[], guesses: Record<number, Classification['guess']>) {
+    return sites.map((s, i) => ({
+      usageSiteId: s.id,
+      guess: guesses[i] ?? 'AMBIGUOUS',
+      confidence: guesses[i] && guesses[i] !== 'AMBIGUOUS' ? ('high' as const) : ('low' as const),
+      reason: 'test',
+    }));
+  }
+
+  it('combines two identifier-traced operands of the SAME type into one Temporal.X.compare(...) call, and still rewrites both origin declarations', () => {
+    withTempDir(
+      {
+        'cmp.ts': [
+          "import { DateTime } from 'luxon';",
+          '',
+          'export function cmp(dateStr: string): boolean {',
+          '  const parsed = DateTime.fromISO(dateStr);',
+          '  const today = DateTime.now();',
+          '  return parsed < today;',
+          '}',
+          '',
+        ].join('\n'),
+      },
+      (dir) => {
+        const sites = scanProject({ rootDir: dir });
+        expect(sites).toHaveLength(2);
+        const classifications = classify(sites, { 0: 'Instant', 1: 'Instant' });
+
+        const result = runRewriter({
+          rootDir: dir,
+          sites,
+          classifications,
+          adapter: fakeComparisonAdapter,
+        });
+
+        expect(result.manualReviewFlags).toHaveLength(0);
+        expect(result.fileDiffs).toHaveLength(1);
+        const [fileDiff] = result.fileDiffs;
+        // Both origins rewritten AND counted — never double-counted.
+        expect(fileDiff.rewrittenSiteIds).toHaveLength(2);
+        expect(new Set(fileDiff.rewrittenSiteIds).size).toBe(2);
+        expect(fileDiff.diff).toContain('const parsed = FAKE_INSTANT();');
+        expect(fileDiff.diff).toContain('const today = FAKE_INSTANT();');
+        expect(fileDiff.diff).toContain('Temporal.Instant.compare(parsed, today) < 0');
+        expect(fileDiff.diff).not.toMatch(/^\+.*parsed < today/m);
+      },
+    );
+  });
+
+  it('combines two DIRECT (inline, un-assigned) operands of the same type, subsuming both into the compare() call', () => {
+    withTempDir(
+      {
+        'cmp.ts': [
+          "import { DateTime } from 'luxon';",
+          '',
+          'export function cmp(): boolean {',
+          '  return DateTime.now() < DateTime.now();',
+          '}',
+          '',
+        ].join('\n'),
+      },
+      (dir) => {
+        const sites = scanProject({ rootDir: dir });
+        expect(sites).toHaveLength(2);
+        const classifications = classify(sites, { 0: 'Instant', 1: 'Instant' });
+
+        const result = runRewriter({
+          rootDir: dir,
+          sites,
+          classifications,
+          adapter: fakeComparisonAdapter,
+        });
+
+        expect(result.manualReviewFlags).toHaveLength(0);
+        expect(result.fileDiffs).toHaveLength(1);
+        const [fileDiff] = result.fileDiffs;
+        expect(fileDiff.rewrittenSiteIds).toHaveLength(2);
+        expect(new Set(fileDiff.rewrittenSiteIds).size).toBe(2);
+        expect(fileDiff.diff).toContain(
+          'Temporal.Instant.compare(FAKE_INSTANT(), FAKE_INSTANT()) < 0',
+        );
+        // No leftover un-subsumed DateTime.now() call — both were folded into compare().
+        expect(fileDiff.diff).not.toMatch(/^\+.*DateTime\.now\(\)/m);
+      },
+    );
+  });
+
+  it('downgrades BOTH sides to manual review when they trace to confidently-classified but DIFFERENT Temporal types — never guesses a compare() function', () => {
+    withTempDir(
+      {
+        'cmp.ts': [
+          "import { DateTime } from 'luxon';",
+          '',
+          'export function cmp(dateStr: string): boolean {',
+          '  const parsed = DateTime.fromISO(dateStr);',
+          "  const zoned = DateTime.now().setZone('utc');",
+          '  return parsed < zoned;',
+          '}',
+          '',
+        ].join('\n'),
+      },
+      (dir) => {
+        const sites = scanProject({ rootDir: dir });
+        expect(sites).toHaveLength(2);
+        const classifications = classify(sites, { 0: 'Instant', 1: 'ZonedDateTime' });
+
+        const result = runRewriter({
+          rootDir: dir,
+          sites,
+          classifications,
+          adapter: fakeComparisonAdapter,
+        });
+
+        // Neither origin is safe to rewrite in isolation, so the file ends up with
+        // zero applied replacements — no FileDiff at all.
+        expect(result.fileDiffs).toHaveLength(0);
+        expect(result.manualReviewFlags).toHaveLength(2);
+        expect(new Set(result.manualReviewFlags.map((f) => f.usageSiteId)).size).toBe(2);
+        for (const flag of result.manualReviewFlags) {
+          expect(flag.reason).toContain('bare relational operator');
+        }
+      },
+    );
+  });
+
+  it('downgrades the one side that DOES trace to a rewritten site when the other side is never scanned at all (e.g. compared against a bare `new Date()`)', () => {
+    withTempDir(
+      {
+        'cmp.ts': [
+          "import { DateTime } from 'luxon';",
+          '',
+          'export function cmp(dateStr: string): boolean {',
+          '  const parsed = DateTime.fromISO(dateStr);',
+          '  return parsed < new Date();',
+          '}',
+          '',
+        ].join('\n'),
+      },
+      (dir) => {
+        const sites = scanProject({ rootDir: dir });
+        expect(sites).toHaveLength(1);
+        const classifications = classify(sites, { 0: 'Instant' });
+
+        const result = runRewriter({
+          rootDir: dir,
+          sites,
+          classifications,
+          adapter: fakeComparisonAdapter,
+        });
+
+        expect(result.fileDiffs).toHaveLength(0);
+        expect(result.manualReviewFlags).toHaveLength(1);
+        expect(result.manualReviewFlags[0].usageSiteId).toBe(sites[0].id);
+        expect(result.manualReviewFlags[0].reason).toContain('bare relational operator');
+      },
+    );
+  });
+});
