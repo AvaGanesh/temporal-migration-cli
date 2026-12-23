@@ -200,6 +200,37 @@ function safeLookup<T>(table: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+// Milestone 17: .diff(...)'s calendar-based units (years/months/weeks/days)
+// need a real calendar anchor (a PlainDate/PlainDateTime/ZonedDateTime) as
+// Duration's `relativeTo` — confirmed directly (against adapter-moment's
+// identical shape): passing an Instant as `relativeTo` throws ("Missing
+// year"), so the Instant-anchored .diff(...) rewrite below can only ever
+// safely cover the exact-time units, where `relativeTo` isn't needed at
+// all — same restriction as adapter-moment's EXACT_TIME_DURATION_KEYS.
+const EXACT_TIME_DURATION_KEYS = new Set(['hours', 'minutes', 'seconds', 'milliseconds']);
+
+/**
+ * Resolves .diff(...)'s own argument into a Temporal.Instant-typed
+ * expression, without any cross-site lookup — see adapter-moment's
+ * identically-shaped resolveDiffOperand for the full reasoning (recognizes
+ * `Date.now()`/`new Date()`, and an inline `dayjs()`/`dayjs(<arg>)` call
+ * whose own argument contains no nested parentheses; declines everything
+ * else, including bare identifiers, pending a real cross-site resolution
+ * pass).
+ */
+function resolveDiffOperand(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === 'Date.now()' || trimmed === 'new Date()') {
+    return 'Temporal.Now.instant()';
+  }
+  const inlineMatch = /^dayjs\(([^()]*)\)$/.exec(trimmed);
+  if (inlineMatch) {
+    const arg = inlineMatch[1]!.trim();
+    return arg.length === 0 ? 'Temporal.Now.instant()' : `Temporal.Instant.from(${arg})`;
+  }
+  return undefined;
+}
+
 // Milestone 15: confirmed by direct probing that dayjs's .startOf(unit)
 // zeroes fields exactly like Moment's — the same STARTOF_SUPPORTED_UNITS
 // scope (day/month/year only; 'week' is locale-dependent, deliberately out
@@ -382,13 +413,23 @@ function buildRewrite(
       if (!key) {
         return manualReview(usageSiteId, `unsupported .diff(...) unit '${unit}'`);
       }
-      // relativeTo is required whenever the requested unit is calendar-based
-      // (months/years/weeks are variable-length) — Luxon's adapter never
-      // needed this because it only ever collapses an exact-matching-unit
-      // .diff(x,'days').days shape; this adapter supports .diff(other, ANY
-      // unit), so it must supply relativeTo unconditionally (harmless for
-      // uniform units like hours/seconds too).
-      const totalExpr = `${text}.since(${other}).total({ unit: '${key}', relativeTo: ${other} })`;
+      if (!EXACT_TIME_DURATION_KEYS.has(key)) {
+        return manualReview(
+          usageSiteId,
+          `.diff(..., '${unit}') needs a calendar anchor this tool can't safely supply — only exact-time units (hours/minutes/seconds/milliseconds) are translated`,
+        );
+      }
+      const otherExpr = resolveDiffOperand(other);
+      if (otherExpr === undefined) {
+        return manualReview(
+          usageSiteId,
+          `.diff(...)'s argument '${other}' isn't a recognized literal ('Date.now()'/'new Date()') or an inline dayjs(...) call — needs manual review`,
+        );
+      }
+      // No relativeTo: confirmed unneeded (and invalid — an Instant can't
+      // serve as relativeTo) for exact-time units on an Instant-based
+      // Duration (see EXACT_TIME_DURATION_KEYS's comment).
+      const totalExpr = `${text}.since(${otherExpr}).total({ unit: '${key}' })`;
       text = floatArgRaw === 'true' ? totalExpr : `Math.trunc(${totalExpr})`;
       i += 1;
       continue;
@@ -528,12 +569,26 @@ export const dayjsAdapter: LibraryAdapter = {
       if (!firstLink || firstLink.method !== '') {
         return manualReview(chain.usageSiteId, 'dayjs referenced with no constructor call');
       }
+      // Milestone 17: a chain classified Duration purely because it's
+      // terminated by .diff(...) has no Temporal "Duration" constructor to
+      // build the ROOT from — .diff(...) itself produces the Duration, but
+      // the receiver being diffed needs its own anchor type. .diff(...) is
+      // fundamentally an epoch-based operation in dayjs (same reasoning,
+      // confirmed the same way, as adapter-moment's identical fix), so the
+      // root is anchored as an Instant regardless of the overall Duration
+      // guess, and the .diff(...) link handler below produces the actual
+      // Duration from there.
+      const rootGuess: TemporalType =
+        guess === 'Duration' && rest[0]?.method === 'diff' ? 'Instant' : guess;
       if (firstLink.args.length === 0) {
-        const ctor = NOW_CONSTRUCTOR[guess];
+        const ctor = NOW_CONSTRUCTOR[rootGuess];
         if (!ctor) {
-          return manualReview(chain.usageSiteId, `no Temporal.Now constructor mapped for ${guess}`);
+          return manualReview(
+            chain.usageSiteId,
+            `no Temporal.Now constructor mapped for ${rootGuess}`,
+          );
         }
-        return buildRewrite(chain.usageSiteId, ctor, rest, guess);
+        return buildRewrite(chain.usageSiteId, ctor, rest, rootGuess);
       }
       if (firstLink.args.length === 1) {
         // Milestone 11: dayjs(seed).tz(zone), classified ZonedDateTime, no
@@ -541,20 +596,20 @@ export const dayjsAdapter: LibraryAdapter = {
         // (which demands a bracketed zone the seed never has) — parse as an
         // Instant (only needs an offset) and attach the zone via
         // toZonedDateTimeISO instead. See this file's header comment.
-        if (guess === 'ZonedDateTime' && rest[0]?.method === 'tz') {
+        if (rootGuess === 'ZonedDateTime' && rest[0]?.method === 'tz') {
           const [zoneLink, ...afterZone] = rest;
           const newRoot = `Temporal.Instant.from(${firstLink.args[0]}).toZonedDateTimeISO(${zoneLink!.args.join(', ')})`;
-          return buildRewrite(chain.usageSiteId, newRoot, afterZone, guess);
+          return buildRewrite(chain.usageSiteId, newRoot, afterZone, rootGuess);
         }
-        const ctor = FROM_CONSTRUCTOR[guess];
+        const ctor = FROM_CONSTRUCTOR[rootGuess];
         if (!ctor) {
           return manualReview(
             chain.usageSiteId,
-            `no Temporal .from constructor mapped for ${guess}`,
+            `no Temporal .from constructor mapped for ${rootGuess}`,
           );
         }
         const newRoot = `${ctor}(${firstLink.args[0]})`;
-        return buildRewrite(chain.usageSiteId, newRoot, rest, guess);
+        return buildRewrite(chain.usageSiteId, newRoot, rest, rootGuess);
       }
       return manualReview(
         chain.usageSiteId,

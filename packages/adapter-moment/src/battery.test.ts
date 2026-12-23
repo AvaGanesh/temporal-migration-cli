@@ -35,12 +35,18 @@ describe('runValidationBattery(momentAdapter) against real moment + real tempora
     expect(findingFor('moment-subtract-days', 'crosses a month boundary backward')).toBeUndefined();
   });
 
-  it('agrees on .diff(...) truncation toward zero, forward and reversed (negative)', () => {
+  it('agrees on .diff(...) truncation toward zero, forward and reversed (negative), with an Instant-anchored root and an inline moment(...) operand', () => {
     expect(
-      findingFor('moment-diff-month-truncation', 'non-whole month span, forward'),
+      findingFor(
+        'moment-diff-instant-anchored-inline-operand',
+        'non-whole-second span, forward (positive)',
+      ),
     ).toBeUndefined();
     expect(
-      findingFor('moment-diff-month-truncation', 'non-whole month span, reversed (negative)'),
+      findingFor(
+        'moment-diff-instant-anchored-inline-operand',
+        'non-whole-second span, reversed (negative)',
+      ),
     ).toBeUndefined();
   });
 

@@ -78,14 +78,24 @@ describe('end-to-end: scan -> classify -> dayjsAdapter -> runRewriter on the fix
     },
   );
 
-  it('translates .diff(start, "day") into a truncated since/total in 05, without touching its AMBIGUOUS operands', () => {
-    const diff = diffFor('05-diff-duration.ts');
-    expect(diff).toContain(
-      "Math.trunc(end.since(start).total({ unit: 'days', relativeTo: start }))",
-    );
-    expect(diff).toContain('dayjs(a)');
-    expect(diff).toContain('dayjs(b)');
-  });
+  it(
+    "Milestone 17: 05's end.diff(start, 'day') still declines, but now for a narrower, " +
+      "more honest reason — 'day' needs a calendar anchor this tool can't safely supply " +
+      '(the .diff(...) Instant-anchoring fix only covers exact-time units), not merely ' +
+      "because 'start'/'end' are themselves un-rewritten — producing no FileDiff at all, " +
+      'rather than the old since/total(...) rewrite that would have called .since() on ' +
+      'real, un-rewritten dayjs objects and thrown at runtime',
+    () => {
+      expect(
+        result.fileDiffs.find((fd) => fd.file.endsWith('05-diff-duration.ts')),
+      ).toBeUndefined();
+      const site = sites.find(
+        (s) => s.file.endsWith('05-diff-duration.ts') && s.chainText === "end.diff(start, 'day')",
+      );
+      const flag = result.manualReviewFlags.find((f) => f.usageSiteId === site?.id);
+      expect(flag?.reason).toContain('calendar anchor');
+    },
+  );
 
   it('rewrites only the .tz(...) call in the 06 reassignment chain', () => {
     const diff = diffFor('06-reassignment.ts');
@@ -132,13 +142,13 @@ describe('end-to-end: scan -> classify -> dayjsAdapter -> runRewriter on the fix
     expect(diff).toContain("(Temporal.Instant.from(isoDate).toZonedDateTimeISO('UTC').month - 1)");
   });
 
-  it('flags exactly the 9 AMBIGUOUS sites for manual review, and rewrites the other 16', () => {
+  it('flags exactly the 9 AMBIGUOUS sites plus 1 calendar-anchor-gated site for manual review, and rewrites the other 15', () => {
     const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
     expect(ambiguousCount).toBe(9);
-    expect(result.manualReviewFlags).toHaveLength(9);
+    expect(result.manualReviewFlags).toHaveLength(10);
 
     const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
-    expect(totalRewritten).toBe(16);
+    expect(totalRewritten).toBe(15);
     expect(sites).toHaveLength(25);
   });
 
@@ -162,14 +172,17 @@ describe('checkCoherence over the fixture corpus', () => {
     );
   }
 
-  it('flags both operands of the 05-diff-duration.ts rewrite', () => {
-    const start = reasonFor('05-diff-duration.ts', "end.diff(start, 'day')", 'start');
-    const end = reasonFor('05-diff-duration.ts', "end.diff(start, 'day')", 'end');
-    expect(start).toBeDefined();
-    expect(end).toBeDefined();
-    expect(start?.reason).toContain('dayjs(a)');
-    expect(end?.reason).toContain('dayjs(b)');
-  });
+  it(
+    "no longer has anything to flag for 05-diff-duration.ts's end.diff(start, 'day') — " +
+      'Milestone 17 declines that site outright rather than generating a rewrite and ' +
+      'relying on a coherence warning as the only safety net',
+    () => {
+      const start = reasonFor('05-diff-duration.ts', "end.diff(start, 'day')", 'start');
+      const end = reasonFor('05-diff-duration.ts', "end.diff(start, 'day')", 'end');
+      expect(start).toBeUndefined();
+      expect(end).toBeUndefined();
+    },
+  );
 
   it('flags the 06-reassignment.ts .tz(...) rewrite depending on its un-rewritten .add(...) origin', () => {
     const warning = reasonFor('06-reassignment.ts', "dt.tz('utc')", 'dt');
@@ -177,7 +190,7 @@ describe('checkCoherence over the fixture corpus', () => {
     expect(warning?.reason).toContain("dt.add(1, 'day')");
   });
 
-  it('produces exactly these 3 warnings across the whole fixture corpus', () => {
-    expect(warnings).toHaveLength(3);
+  it('produces exactly this 1 warning across the whole fixture corpus', () => {
+    expect(warnings).toHaveLength(1);
   });
 });

@@ -116,6 +116,32 @@ either produces a `ManualReviewFlag` or is caught by the Validation harness.
   treated the middle `format` string as the zone — fixed with an explicit argument-count guard.
   See `examples/dayjs-zenith-admin/README.md` and `examples/moment-rocketchat/README.md` for the
   full real-world diffs.
+- **Milestone 17 — the `.diff(...)` -> `Duration` gap, and a hidden correctness bug behind it.**
+  `moment(x).diff(...)`/`dayjs(x).diff(...)` declined immediately at root construction:
+  `classification.guess` is always `Duration` for any chain containing `.diff(`, but `Duration`
+  has no Temporal "from" constructor to build the root from. `.diff(...)` is fundamentally
+  epoch-based (confirmed: it depends only on each side's underlying instant, never
+  timezone/display mode), so the root is now anchored as an `Instant` instead whenever
+  `.diff(...)` is the very first call after the constructor — and `.diff(...)`'s own argument is
+  resolved when it's a literal `Date.now()`/`new Date()` or an inline
+  `moment(...)`/`dayjs(...)` call (no cross-site lookup; a bare identifier still declines).
+  Making this dispatch path reachable for the first time exposed a second, more serious issue:
+  the `.diff(...)` link handler unconditionally supplied its argument as Duration's `relativeTo`
+  — confirmed to throw (`"Missing year"`) when that argument is an `Instant`, which `relativeTo`
+  never accepts. Worse, several already-"working" `.diff(...)` rewrites in both real example
+  repos turned out to call `.since()` on a receiver or operand that was itself never rewritten —
+  still a real `moment`/`dayjs` object at runtime with no `.since()` method — code that would
+  throw `TypeError` the instant it ran, previously caught only by an easy-to-miss coherence
+  warning. Fixed by restricting the Instant-anchored path to exact-time units
+  (hours/minutes/seconds/milliseconds, the only ones that never need `relativeTo`) and declining
+  outright — rather than rewriting-with-a-warning — whenever the argument isn't one of the
+  recognized, verifiably-safe shapes above. Concretely verified: `examples/moment-rocketchat`
+  went from 31.0% (27/87) to 34.5% (30/87) — 7 new rewrites, 4 corrected to decline.
+  `examples/dayjs-zenith-admin` went from 32.6% (179/549) to 32.4% (178/549) — 3 new rewrites, 4
+  corrected to decline; the lower raw count is a deliberate correctness tradeoff, not a
+  regression (every corrected site was the throwing-code bug above). `examples/luxon-n8n` was
+  unaffected — n8n's sample has no real `.diff(...)` call. See `examples/README.md`'s own
+  Finding #4 and each library's example `README.md` for the full real-world diffs.
 
 ### Found, not yet fixed (real bugs, flagged rather than silently shipped)
 
@@ -201,17 +227,24 @@ every item below:
 
 Gaps found specifically by running the real published package against real open-source
 repositories (`examples/`, not the fixture corpus) — see `examples/README.md` for the full
-writeup, including what Milestones 15 and 16 fixed from this same list: **Day.js**'s adapter
-still has no `.startOf`/`.endOf` mapping at `'hour'`/`'minute'`/`'second'` granularity, and
-doesn't recognize `dayjs.tz(date, format, zone)` (the three-argument static form with an
-explicit parse format). **date-fns** and **Moment** both share a cross-library gap: a bare
-`.diff(...)` classified `Duration` with no paired origin to anchor to (e.g.
-`moment(x).diff(Date.now())`) has no Temporal constructor to rewrite against — confirmed in both
-`examples/moment-rocketchat` and `examples/dayjs-zenith-admin`. Milestone 16's Classifier
-extension (not an adapter change) is what actually moved these two repos' rewrite rates —
-**Rocket.Chat** 11.5%→31.0%, **zenith-admin** 9.1%→32.6% — confirming the Classifier, not these
-remaining adapter gaps, was the dominant bottleneck; **n8n** (Luxon) stayed at 8.3%, unaffected
-by either Milestone 16 signal.
+writeup, including what Milestones 15, 16, and 17 fixed from this same list: **Day.js**'s
+adapter still has no `.startOf`/`.endOf` mapping at `'hour'`/`'minute'`/`'second'` granularity,
+and doesn't recognize `dayjs.tz(date, format, zone)` (the three-argument static form with an
+explicit parse format). Bare `.diff(...)` classified `Duration` (Milestone 17, Moment and Day.js
+only — **date-fns** never chains, so this never applied there) now rewrites when its argument is
+a literal `Date.now()`/`new Date()` or an inline `moment(...)`/`dayjs(...)` call and the unit is
+exact-time; a bare identifier argument (e.g. `moment(x).diff(someVar, 'hour')`) still declines —
+confirmed in both `examples/moment-rocketchat` and `examples/dayjs-zenith-admin` to be the
+single largest remaining class of real `.diff(...)` manual-review sites, needing a real
+cross-site dataflow resolution this project has deliberately never built (same limitation as the
+Coherence checker's own "nearest preceding same-name site" heuristic). Milestone 16's Classifier
+extension (not an adapter change) is what actually moved these two repos' rewrite rates the
+furthest — **Rocket.Chat** 11.5%→31.0%→34.5%, **zenith-admin** 9.1%→32.6%→32.4% (Milestone 17's
+own net effect here was slightly negative in raw count — 3 new rewrites traded for 4 corrected
+to decline, a deliberate correctness tradeoff, not a regression) — confirming the Classifier,
+not these remaining adapter gaps, was the dominant bottleneck; **n8n** (Luxon) stayed at 8.3%,
+unaffected by either Milestone 16 or 17 (no real `.isBefore`/`.diff(...)` call shape in the
+sample).
 
 ## Packages
 
