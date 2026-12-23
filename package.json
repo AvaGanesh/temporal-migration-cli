@@ -12,7 +12,8 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "scan": "pnpm --filter @temporal-migrate/cli exec node ./dist/index.js scan"
+    "scan": "pnpm --filter @temporal-migrate/cli exec node ./dist/index.js scan",
+    "test:coverage": "pnpm -r test:coverage"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
