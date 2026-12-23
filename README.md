@@ -142,28 +142,48 @@ either produces a `ManualReviewFlag` or is caught by the Validation harness.
   regression (every corrected site was the throwing-code bug above). `examples/luxon-n8n` was
   unaffected — n8n's sample has no real `.diff(...)` call. See `examples/README.md`'s own
   Finding #4 and each library's example `README.md` for the full real-world diffs.
+- **Milestone 18 — Luxon's `fromISO`/`fromHTTP`/`fromRFC2822` inline options object, and
+  Temporal's missing `.isValid`.** Two previously-flagged, real bugs from `examples/luxon-n8n`:
+  (1) `DateTime.fromISO(str, { zone, setZone })` — an inline options object passed directly as
+  `fromISO`'s own second argument, as opposed to the already-handled _chained_ `.setZone(...)`
+  form — used to be joined verbatim into whatever constructor the overall guess picked (e.g.
+  `Temporal.ZonedDateTime.from(str, { zone, setZone })`, where that second argument means
+  overflow behavior, not a zone). Fixed for the unambiguous `{ zone }`/`{ zone, setZone: false }`
+  shape (same `Temporal.Instant.from(str).toZonedDateTimeISO(zone)` pattern Milestone 11 already
+  established); `{ zone, setZone: true }` is genuinely runtime-dependent (confirmed: Luxon
+  ignores `zone` entirely whenever `str` itself carries an offset, using a fixed-offset zone
+  derived from `str` instead — unresolvable statically) and now correctly declines instead of
+  guessing. The identical risk was found (and fixed the same way) in `fromHTTP`/`fromRFC2822`,
+  which can also carry their own offset (RFC2822 dates always have one; HTTP dates are always
+  GMT) — `fromJSDate`/`fromMillis` don't need this check, since a JS `Date`/epoch-ms input never
+  has an "own offset" for `setZone` to mean anything. (2) Temporal has no `.isValid` property at
+  all (confirmed: `undefined`, not `false`) — Luxon's common `fromX(...); if (result.isValid) {
+... }` lenient-parsing idiom silently becomes always-falsy after any constructor rewrite. Not
+  fixable at the rewrite level (Temporal's design is throw-or-succeed, not "return a non-throwing
+  invalid object"), so instead **detected**: the Coherence checker now flags any rewritten site
+  whose `flowContext` already recorded a `chained-call:isValid` tag (the Scanner's existing
+  per-property-read tagging, used unchanged) as a new `'isvalid-after-rewrite'` warning kind.
+  Concretely verified against `examples/luxon-n8n`: the exact previously-buggy
+  `DateTime.fromISO(dateString, { zone: defaultZone, setZone: true })` site now correctly
+  declines, and all 5 real `.isValid`-after-rewrite sites in that repo are now flagged by name.
 
 ### Found, not yet fixed (real bugs, flagged rather than silently shipped)
 
-- **Luxon's `fromISO(str, { zone, setZone })` inline options object is forwarded verbatim into
-  `Temporal.ZonedDateTime.from`'s second argument, which means something unrelated (overflow
-  behavior).** The existing `fromISO` dispatch only special-cases a _chained_ `.setZone(...)`
-  method call (Milestone 11); an options object passed directly as `fromISO`'s own second
-  argument was never handled, so the whole object gets joined straight into the Temporal call.
-  Found while investigating `examples/luxon-n8n`'s real
-  `DateTime.fromISO(dateString, { zone: defaultZone, setZone: true })` call; confirmed
-  pre-existing (reproduced with Milestone 15's changes reverted) — present since the published
-  `0.1.0` package. Not fixed in this pass; see `examples/luxon-n8n/README.md` for the full diff
-  and reasoning.
-- **Temporal has no `.isValid` property at all.** Confirmed directly (`z.isValid` is
-  `undefined`, not `false`, on `Temporal.ZonedDateTime`/`Instant`/etc.) — Luxon's whole
-  `fromX(...); if (result.isValid) { ... }` lenient-parsing idiom (real code in
-  `examples/luxon-n8n`, found while investigating the bug above) silently becomes an
-  always-falsy check after any constructor rewrite, changing control flow regardless of whether
-  parsing actually succeeded. Not specific to any one constructor mapping — every adapter's
-  constructors share this gap whenever downstream code reads `.isValid`. A real fix needs the
-  Coherence checker to recognize a rewritten site's `.isValid` being read downstream as its own
-  warning class — bigger, separate scope, not attempted here.
+- **Luxon's `fromSQL(str, { zone })` ZonedDateTime rewrite silently computes the WRONG instant
+  whenever `str` itself carries its own offset.** Confirmed by direct probing: real Luxon's
+  `fromSQL(str, { zone })` (no `setZone`) parses `str`'s own offset first and only then
+  redisplays in `zone` (instant-preserving) — but this adapter's rewrite,
+  `Temporal.PlainDateTime.from(str).toZonedDateTime(zone)`, discovered here to **silently
+  discard any trailing offset in `str`** (`Temporal.PlainDateTime.from('... +02')` parses as if
+  the `+02` weren't there at all) and then wall-clock-reinterprets the remaining fields as being
+  in `zone` — a _different instant_ than Luxon's (confirmed: a 7-hour discrepancy for a
+  `+02`-offset seed against `America/New_York`). Pre-existing since Milestone 15, found while
+  auditing the exact-same `setZone` risk class for Milestone 18's other fixes below. Not fixed
+  in this pass — this is a real "silently wrong value," not just a missed rewrite, and the
+  tool's own stated correctness bar is to never ship that, so this needs its own scoped fix
+  (likely: decline the `ZonedDateTime` case entirely unless the seed can be confirmed
+  offset-less, mirroring the already-accepted "offset-less string" pattern used elsewhere but
+  inverted — here the _offset-bearing_ case is the unsafe one) rather than a rushed patch.
 
 ### Architectural, by design (not bugs — no fix planned)
 

@@ -298,6 +298,30 @@ describe('luxonAdapter.mapUsageSite', () => {
       });
     });
 
+    it(
+      'Milestone 18: declines fromHTTP/fromRFC2822 with setZone: true instead of guessing — ' +
+        'both formats can carry their own offset (RFC2822 always has one; HTTP dates are ' +
+        'always GMT), confirmed by direct probing that setZone: true ignores the zone ' +
+        'option whenever the string itself carries an offset',
+      () => {
+        const httpResult = luxonAdapter.mapUsageSite(
+          chain('DateTime', [
+            { method: 'fromHTTP', args: ['httpStr', "{ zone: 'utc', setZone: true }"] },
+          ]),
+          classification('ZonedDateTime'),
+        );
+        expect(httpResult.type).toBe('manual-review');
+
+        const rfcResult = luxonAdapter.mapUsageSite(
+          chain('DateTime', [
+            { method: 'fromRFC2822', args: ['rfcStr', "{ zone: 'utc', setZone: true }"] },
+          ]),
+          classification('ZonedDateTime'),
+        );
+        expect(rfcResult.type).toBe('manual-review');
+      },
+    );
+
     it('maps fromSQL as wall-clock-reinterpreting (toZonedDateTime, not toZonedDateTimeISO)', () => {
       expect(
         luxonAdapter.mapUsageSite(
@@ -328,5 +352,76 @@ describe('luxonAdapter.mapUsageSite', () => {
       );
       expect(noZone.type).toBe('manual-review');
     });
+  });
+
+  describe('Milestone 18: fromISO(str, { ... }) inline options object', () => {
+    it('translates a bare { zone } options object via Instant.from(...).toZonedDateTimeISO(...)', () => {
+      const result = luxonAdapter.mapUsageSite(
+        chain('DateTime', [{ method: 'fromISO', args: ['dateString', '{ zone: tz }'] }]),
+        classification('ZonedDateTime'),
+      );
+      expect(result).toEqual({
+        type: 'rewrite',
+        usageSiteId: 'site-1',
+        newText: 'Temporal.Instant.from(dateString).toZonedDateTimeISO(tz)',
+        requiresTemporalImport: true,
+      });
+    });
+
+    it('treats { zone, setZone: false } the same as a bare { zone } — setZone: false changes nothing', () => {
+      const result = luxonAdapter.mapUsageSite(
+        chain('DateTime', [
+          { method: 'fromISO', args: ['dateString', '{ zone: tz, setZone: false }'] },
+        ]),
+        classification('ZonedDateTime'),
+      );
+      expect(result).toMatchObject({
+        newText: 'Temporal.Instant.from(dateString).toZonedDateTimeISO(tz)',
+      });
+    });
+
+    it(
+      "declines { zone, setZone: true } — confirmed by direct probing that Luxon's " +
+        'setZone: true ignores the zone option entirely whenever the string itself ' +
+        'carries an offset, a branch this tool cannot resolve statically',
+      () => {
+        const result = luxonAdapter.mapUsageSite(
+          chain('DateTime', [
+            { method: 'fromISO', args: ['dateString', '{ zone: tz, setZone: true }'] },
+          ]),
+          classification('ZonedDateTime'),
+        );
+        expect(result.type).toBe('manual-review');
+        expect((result as { reason: string }).reason).toContain('inline options object');
+      },
+    );
+
+    it('declines an options object when the overall guess is not ZonedDateTime', () => {
+      const result = luxonAdapter.mapUsageSite(
+        chain('DateTime', [{ method: 'fromISO', args: ['dateString', '{ zone: tz }'] }]),
+        classification('Instant'),
+      );
+      expect(result.type).toBe('manual-review');
+    });
+
+    it(
+      'never blindly joins the options object into FROM_CONSTRUCTOR[guess] any more — ' +
+        'this was the real, pre-existing bug (confirmed via examples/luxon-n8n): a real ' +
+        'DateTime.fromISO(dateString, { zone, setZone: true }) used to rewrite to ' +
+        'Temporal.ZonedDateTime.from(dateString, { zone, setZone: true }), where the ' +
+        'second argument means something unrelated (overflow behavior), not a zone',
+      () => {
+        const result = luxonAdapter.mapUsageSite(
+          chain('DateTime', [
+            {
+              method: 'fromISO',
+              args: ['dateString', '{ zone: defaultZone, setZone: true }'],
+            },
+          ]),
+          classification('ZonedDateTime'),
+        );
+        expect(result.type).toBe('manual-review');
+      },
+    );
   });
 });
