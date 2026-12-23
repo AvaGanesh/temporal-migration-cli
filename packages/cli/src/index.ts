@@ -15,12 +15,14 @@ import {
   type UsageSite,
   type ValidationMismatch,
 } from '@temporal-migrate/core';
+import { dateFnsAdapter } from '@temporal-migrate/adapter-date-fns';
 import { dayjsAdapter } from '@temporal-migrate/adapter-dayjs';
 import { luxonAdapter } from '@temporal-migrate/adapter-luxon';
 
 const ADAPTERS: Record<string, LibraryAdapter> = {
   luxon: luxonAdapter,
   dayjs: dayjsAdapter,
+  'date-fns': dateFnsAdapter,
 };
 
 function resolveAdapter(library: string): LibraryAdapter {

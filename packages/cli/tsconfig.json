@@ -8,6 +8,7 @@
   "references": [
     { "path": "../core" },
     { "path": "../adapter-luxon" },
-    { "path": "../adapter-dayjs" }
+    { "path": "../adapter-dayjs" },
+    { "path": "../adapter-date-fns" }
   ]
 }

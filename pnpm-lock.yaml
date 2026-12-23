@@ -36,6 +36,25 @@ importers:
         specifier: ^2.1.4
         version: 2.1.9(@types/node@20.19.43)
 
+  packages/adapter-date-fns:
+    dependencies:
+      '@temporal-migrate/core':
+        specifier: workspace:*
+        version: link:../core
+      date-fns:
+        specifier: ^4.1.0
+        version: 4.4.0
+    devDependencies:
+      '@vitest/coverage-v8':
+        specifier: ^2.1.4
+        version: 2.1.9(vitest@2.1.9(@types/node@20.19.43))
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.4
+        version: 2.1.9(@types/node@20.19.43)
+
   packages/adapter-dayjs:
     dependencies:
       '@temporal-migrate/core':
@@ -79,6 +98,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@temporal-migrate/adapter-date-fns':
+        specifier: workspace:*
+        version: link:../adapter-date-fns
       '@temporal-migrate/adapter-dayjs':
         specifier: workspace:*
         version: link:../adapter-dayjs
@@ -718,6 +740,9 @@ packages:
   cross-spawn@7.0.6:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
     engines: {node: '>= 8'}
+
+  date-fns@4.4.0:
+    resolution: {integrity: sha512-+1UMbeh68lH1SegH83CGWwpb6OHHbpSgr3+s5Eww5M4CAgswBpoWS0AjTOfEJ33HiYKz1hdj/KTFprzXHmq/6w==}
 
   dayjs@1.11.23:
     resolution: {integrity: sha512-QDTCU0M0MxR3hQfnlDJfwekQiaanm1ubOD231u73WBckQ/fsamwRLiE2GBz6D3a/xF1NgfiDLJjXBa1hYOYTtQ==}
@@ -1775,6 +1800,8 @@ snapshots:
       path-key: 3.1.1
       shebang-command: 2.0.0
       which: 2.0.2
+
+  date-fns@4.4.0: {}
 
   dayjs@1.11.23: {}
 
