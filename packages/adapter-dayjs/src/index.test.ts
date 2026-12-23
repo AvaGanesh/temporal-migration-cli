@@ -350,9 +350,64 @@ describe('dayjsAdapter.mapUsageSite', () => {
       }
     });
 
+    it(
+      'flags the THREE-argument static form (date, format, zone) for manual review, rather ' +
+        'than silently treating the format string as the zone — a real bug found via ' +
+        'examples/dayjs-zenith-admin, not hypothetical',
+      () => {
+        const result = dayjsAdapter.mapUsageSite(
+          chain('dayjs', [
+            {
+              method: 'tz',
+              args: ["'2026-07-05 12:00:00'", "'YYYY-MM-DD HH:mm:ss'", 'APP_TIME_ZONE'],
+            },
+          ]),
+          classification('ZonedDateTime'),
+        );
+        expect(result.type).toBe('manual-review');
+        if (result.type === 'manual-review') {
+          expect(result.reason).toContain('three-argument form');
+        }
+      },
+    );
+
     it('flags a non-ZonedDateTime classification for manual review', () => {
       const result = dayjsAdapter.mapUsageSite(
         chain('dayjs', [{ method: 'tz', args: ["'2024-06-15'", "'America/New_York'"] }]),
+        classification('PlainDate'),
+      );
+      expect(result.type).toBe('manual-review');
+    });
+  });
+
+  describe('Milestone 16: .isBefore/.isAfter/.isSame', () => {
+    it('translates .isBefore(other) via Temporal.<Type>.compare(...) < 0', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('a', [{ method: 'isBefore', args: ['b'] }]),
+        classification('PlainDate'),
+      );
+      expect(result).toMatchObject({ newText: '(Temporal.PlainDate.compare(a, b) < 0)' });
+    });
+
+    it('translates .isAfter(other) via Temporal.<Type>.compare(...) > 0', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('a', [{ method: 'isAfter', args: ['b'] }]),
+        classification('Instant'),
+      );
+      expect(result).toMatchObject({ newText: '(Temporal.Instant.compare(a, b) > 0)' });
+    });
+
+    it('translates .isSame(other) (1-arg form) via Temporal.<Type>.compare(...) === 0', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('a', [{ method: 'isSame', args: ['b'] }]),
+        classification('PlainDateTime'),
+      );
+      expect(result).toMatchObject({ newText: '(Temporal.PlainDateTime.compare(a, b) === 0)' });
+    });
+
+    it('flags .isSame(other, unit) — the granularity form has different semantics than equality', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('a', [{ method: 'isSame', args: ['b', "'day'"] }]),
         classification('PlainDate'),
       );
       expect(result.type).toBe('manual-review');

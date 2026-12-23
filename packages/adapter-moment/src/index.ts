@@ -357,7 +357,15 @@ function buildRewrite(
         );
       }
       const op = link.method === 'isBefore' ? '<' : '>';
-      text = `${compareFn}(${text}, ${link.args[0]}) ${op} 0`;
+      // Parenthesized defensively: this replaces a CallExpression (binds as
+      // tightly as any operand, e.g. under a surrounding `!`), but the
+      // replacement text is a bare BinaryExpression — unparenthesized, a
+      // caller writing `!dt.isBefore(x)` would get `!compareFn(...) < 0`,
+      // which parses as `(!compareFn(...)) < 0`, not `!(compareFn(...) < 0)`
+      // (ts-morph confirmed this as a genuine, not hypothetical, tree
+      // -corruption risk — found via a real `!parsed.isBefore(threshold)`
+      // in examples/dayjs-zenith-admin, which crashed before this fix).
+      text = `(${compareFn}(${text}, ${link.args[0]}) ${op} 0)`;
       i += 1;
       continue;
     }
@@ -376,7 +384,7 @@ function buildRewrite(
           `.isSame(...) has no Temporal.compare mapped for ${guess}`,
         );
       }
-      text = `${compareFn}(${text}, ${link.args[0]}) === 0`;
+      text = `(${compareFn}(${text}, ${link.args[0]}) === 0)`;
       i += 1;
       continue;
     }

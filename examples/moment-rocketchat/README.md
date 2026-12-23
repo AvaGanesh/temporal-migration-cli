@@ -11,9 +11,9 @@ monorepo).
 ./reproduce.sh
 ```
 
-## Results
+## Results (after Milestone 16)
 
-Run against the real published `temporal-migrate@0.1.0` package, 2026-12-23:
+Run against `temporal-migrate` with the Milestone 16 Classifier improvements, 2026-12-23:
 
 ```
 Total usage sites: 87
@@ -21,32 +21,42 @@ By library: moment  87
 ```
 
 ```
-Rewritten: 10 usage site(s) across 2 file(s)
-Needs manual review: 77 usage site(s)
+Rewritten: 27 usage site(s) across 7 files
+Needs manual review: 60 usage site(s)
 ```
 
-Coherence warnings (rewritten sites depending on an un-rewritten origin): 8. Wall-clock time for
-the full `plan`: ~4.5s.
+Coherence warnings: scale with the rewrite rate itself (more real rewrites, more real cross-site
+dependencies to review). Wall-clock time for the full `plan`: ~5s.
 
-The low rewrite rate (10/87, ~11%) is the honest, expected result, not a shortfall — real
-production code chains and compares moment values in ways a hand-written fixture never
-anticipates, and this tool's whole design is to flag what it can't confirm rather than guess.
-A representative sample of _why_ each site needed manual review:
+**Rewrite rate went from 11.5% (10/87) to 31.0% (27/87)** after Milestone 16 taught the
+Classifier to recognize a trailing `.isBefore(...)`/`.isAfter(...)`/`.isSame(...)` call as the
+same signal a bare `<`/`>` comparison already was, and a trailing `.format(...)` call's own
+date-only tokens as a `PlainDate` signal. A real rewrite this unlocked:
+
+```diff
+-		if (startOfInactivity < todayStartOfficeHours && endOfConversation < todayEndOfficeHours) {
++		if ((Temporal.Instant.compare(startOfInactivity, todayStartOfficeHours) < 0) && (Temporal.Instant.compare(endOfConversation, todayEndOfficeHours) < 0)) {
+```
+
+This same real file is also where Milestone 16 found and fixed a second bug: a real
+`!parsed.isBefore(threshold)`-shaped expression elsewhere in this repo (surfaced by the Day.js
+example, not this one, but the exact same unparenthesized-rewrite bug was pre-existing here too
+— see `examples/dayjs-zenith-admin/README.md` for the full story) would have crashed or silently
+mis-parenthesized without the defensive-parens fix now in place.
+
+A representative sample of what's still manual review:
 
 - `moment(lastPing.value).diff(Date.now())` → _"no Temporal .from constructor mapped for
-  Duration"_ — the adapter's `.diff(...)` mapping only fires when immediately followed by a
-  bare unit accessor matching the fixture shape (`.diff(x, 'days').days`); a bare `.diff(x)`
-  classified `Duration` directly has no Temporal constructor to anchor it to.
-- `moment().diff(moment(operation._updatedAt), 'days')` → _"no Temporal.Now constructor mapped
-  for Duration"_ — same root cause, the other direction.
+  Duration"_ — a bare `.diff(x)` classified `Duration` directly has no Temporal constructor to
+  anchor to (see the root `examples/README.md`'s still-open gaps).
+- `moment.utc().format('YYYY-MM')` → _"moment referenced with no constructor call"_ — the
+  static `moment.utc()` form (distinct from the chained `moment().utc()`) isn't recognized.
+- `moment().format('dddd:HH:mm:ss')` → _"unsupported .format(...) token 'dddd'"_ — the
+  locale-dependent weekday-name token has no safe mechanical Temporal equivalent, same as every
+  other adapter's documented format-token scope.
 - `endOfConversation.clone().startOf('day').diff(startOfInactivity, ...)` → _".startOf(...)
   mutates in place, and its result isn't reassigned back to the same variable"_ — the
-  mutation-safety gating (Milestone 7) correctly refusing to guess at real aliasing risk in
-  genuinely complex call chains.
-- `localTimeStart.diff(currentTime, 'days')` as one side of a bare `<`/`>` comparison → _"this
-  value is compared with a bare relational operator … against an expression this tool cannot
-  also confirm as a matching Temporal type"_ — the Milestone 10 comparison fix correctly
-  declining to guess, exactly as designed.
+  mutation-safety gating (Milestone 7) correctly refusing to guess at real aliasing risk.
 
 Every one of these is the tool behaving exactly as documented in the root README's Known
 Limitations — confirmed against real code, not just the fixture corpus.

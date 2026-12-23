@@ -31,16 +31,25 @@ function diffFor(fileName: string) {
 }
 
 describe('end-to-end: scan -> classify -> dayjsAdapter -> runRewriter on the fixtures', () => {
-  it('produces no FileDiff for files where every site is AMBIGUOUS (01, 03, 07, 10)', () => {
-    for (const f of [
-      '01-basic-now.ts',
-      '03-chained-format.ts',
-      '07-stored-on-object.ts',
-      '10-ambiguous-passthrough.ts',
-    ]) {
+  it('produces no FileDiff for files where every site is AMBIGUOUS (01, 07, 10)', () => {
+    for (const f of ['01-basic-now.ts', '07-stored-on-object.ts', '10-ambiguous-passthrough.ts']) {
       expect(result.fileDiffs.find((fd) => fd.file.endsWith(f))).toBeUndefined();
     }
   });
+
+  it(
+    "Milestone 16: rewrites 03 — the trailing .format(...) call's own date-only tokens " +
+      'now classify it PlainDate, where it used to stay AMBIGUOUS (deliberately deferred ' +
+      'since Milestone 5)',
+    () => {
+      const diff = diffFor('03-chained-format.ts');
+      expect(diff).toContain(
+        "`${String(Temporal.Now.plainDateISO().add({ days: 7 }).year).padStart(4, '0')}" +
+          "-${String(Temporal.Now.plainDateISO().add({ days: 7 }).month).padStart(2, '0')}" +
+          "-${String(Temporal.Now.plainDateISO().add({ days: 7 }).day).padStart(2, '0')}`",
+      );
+    },
+  );
 
   it(
     'rewrites both confidently-classified Instant sites in 02, and rewrites the bare `<` ' +
@@ -123,13 +132,13 @@ describe('end-to-end: scan -> classify -> dayjsAdapter -> runRewriter on the fix
     expect(diff).toContain("(Temporal.Instant.from(isoDate).toZonedDateTimeISO('UTC').month - 1)");
   });
 
-  it('flags exactly the 10 AMBIGUOUS sites for manual review, and rewrites the other 15', () => {
+  it('flags exactly the 9 AMBIGUOUS sites for manual review, and rewrites the other 16', () => {
     const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
-    expect(ambiguousCount).toBe(10);
-    expect(result.manualReviewFlags).toHaveLength(10);
+    expect(ambiguousCount).toBe(9);
+    expect(result.manualReviewFlags).toHaveLength(9);
 
     const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
-    expect(totalRewritten).toBe(15);
+    expect(totalRewritten).toBe(16);
     expect(sites).toHaveLength(25);
   });
 

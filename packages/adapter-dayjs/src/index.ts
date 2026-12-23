@@ -69,6 +69,23 @@
  *    confirmed statically safe); a non-literal `date` (the common
  *    real-world case) or a literal that does carry an offset/`Z` stays
  *    manual review rather than risk a silently wrong or throwing rewrite.
+ *    Only the two-argument form is mapped: `dayjs.tz(date, format, zone)`
+ *    (a THIRD argument, an explicit parse format) is explicitly rejected by
+ *    an `args.length !== 2` check — found via `examples/dayjs-zenith-admin`
+ *    that a naive two-element destructure would silently treat the middle
+ *    `format` argument as if it were `zone`, a real bug caught before
+ *    shipping, not a hypothetical one.
+ *  - Milestone 16: `.isBefore`/`.isAfter`/`.isSame` (non-mutating comparisons —
+ *    confirmed identical semantics to Moment's, which already had this
+ *    mapping) translate through the relevant Temporal type's static
+ *    `.compare(...)` method, never a bare operator — Temporal throws on
+ *    implicit `<`/`>` (the Milestone 10 cross-cutting fix). `.isSame(other,
+ *    unit)`'s 2-arg granularity form has different semantics than equality
+ *    and isn't translated. The Classifier (Milestone 16) now recognizes a
+ *    trailing `.isBefore`/`.isAfter`/`.isSame` as the same kind of signal a
+ *    bare `<`/`>` comparison already was — found by auditing real AMBIGUOUS
+ *    sites in `examples/dayjs-zenith-admin` (11 `.isBefore`/11 `.isAfter`
+ *    sites, none of which this adapter could map before this).
  */
 import type {
   CallChainLink,
@@ -107,6 +124,14 @@ const FROM_CONSTRUCTOR: Partial<Record<TemporalType, string>> = {
   PlainDate: 'Temporal.PlainDate.from',
   PlainDateTime: 'Temporal.PlainDateTime.from',
   PlainTime: 'Temporal.PlainTime.from',
+};
+
+const COMPARE_CONSTRUCTOR: Partial<Record<TemporalType, string>> = {
+  Instant: 'Temporal.Instant.compare',
+  ZonedDateTime: 'Temporal.ZonedDateTime.compare',
+  PlainDate: 'Temporal.PlainDate.compare',
+  PlainDateTime: 'Temporal.PlainDateTime.compare',
+  PlainTime: 'Temporal.PlainTime.compare',
 };
 
 // Zero-arg method calls that rename directly to a same-meaning Temporal
@@ -280,6 +305,47 @@ function buildRewrite(
       continue;
     }
 
+    if ((link.method === 'isBefore' || link.method === 'isAfter') && link.args.length === 1) {
+      const compareFn = COMPARE_CONSTRUCTOR[guess];
+      if (!compareFn) {
+        return manualReview(
+          usageSiteId,
+          `.${link.method}(...) has no Temporal.compare mapped for ${guess}`,
+        );
+      }
+      const op = link.method === 'isBefore' ? '<' : '>';
+      // Parenthesized defensively: this replaces a CallExpression (binds as
+      // tightly as any operand, e.g. under a surrounding `!`), but the
+      // replacement text is a bare BinaryExpression — unparenthesized, a
+      // caller writing `!dt.isBefore(x)` would get `!compareFn(...) < 0`,
+      // which parses as `(!compareFn(...)) < 0`, not `!(compareFn(...) < 0)`
+      // (ts-morph confirmed this as a genuine, not hypothetical, tree
+      // -corruption risk — found via a real `!parsed.isBefore(threshold)`
+      // in examples/dayjs-zenith-admin, which crashed before this fix).
+      text = `(${compareFn}(${text}, ${link.args[0]}) ${op} 0)`;
+      i += 1;
+      continue;
+    }
+
+    if (link.method === 'isSame') {
+      if (link.args.length !== 1) {
+        return manualReview(
+          usageSiteId,
+          '.isSame(other, unit) with a granularity argument has different semantics than equality — needs manual review',
+        );
+      }
+      const compareFn = COMPARE_CONSTRUCTOR[guess];
+      if (!compareFn) {
+        return manualReview(
+          usageSiteId,
+          `.isSame(...) has no Temporal.compare mapped for ${guess}`,
+        );
+      }
+      text = `(${compareFn}(${text}, ${link.args[0]}) === 0)`;
+      i += 1;
+      continue;
+    }
+
     if (link.method === 'month' && link.args.length === 0) {
       text = `(${text}.month - 1)`;
       i += 1;
@@ -360,8 +426,9 @@ function buildRewrite(
   }
 
   // Only the root constructor (Temporal.Now.xyz()/Temporal.Xyz.from(...))
-  // ever introduces a `Temporal.` reference; every method link appended
-  // above never does on its own.
+  // ever introduces a `Temporal.` reference on its own; isBefore/isAfter/
+  // isSame also introduce one via Temporal.<Type>.compare, independent of
+  // the root.
   return rewrite(usageSiteId, text, text.includes('Temporal.'));
 }
 
@@ -389,6 +456,24 @@ function mapStaticTz(
   rest: CallChainLink[],
   guess: TemporalType,
 ): MappingResult {
+  // dayjs.tz also has a THREE-argument static form, dayjs.tz(date, format,
+  // zone), where the middle argument is an explicit parse format, not the
+  // zone — confirmed as a genuinely different call shape this adapter does
+  // NOT attempt (parsing `date` against an arbitrary custom format string
+  // safely would need its own dedicated translation, the same scope cut
+  // already made for dayjs(input, format) and moment(input, format)).
+  // Found via examples/dayjs-zenith-admin: a naive `const [dateArg,
+  // zoneArg] = tzLink.args` here would silently treat the FORMAT string as
+  // the zone argument for this shape — a real, confirmed bug, not
+  // hypothetical, caught before shipping by checking args.length first.
+  if (tzLink.args.length !== 2) {
+    return manualReview(
+      usageSiteId,
+      tzLink.args.length === 3
+        ? 'dayjs.tz(date, format, zone) — the three-argument form with an explicit parse format — is not translated'
+        : 'dayjs.tz(date, zone) needs exactly two arguments',
+    );
+  }
   const [dateArg, zoneArg] = tzLink.args;
   if (dateArg === undefined || zoneArg === undefined) {
     return manualReview(usageSiteId, 'dayjs.tz(date, zone) needs both arguments');

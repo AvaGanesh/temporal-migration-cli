@@ -56,25 +56,54 @@ Needs manual review: 499 usage site(s)
 Coherence warnings: 7. Wall-clock time for the full `plan`: ~45s (549 real sites, by far the
 largest corpus of the three examples — still a one-shot planning run, not a hot path).
 
-## Milestone 15 fixed two gaps this repo surfaced — with no visible change in the numbers
+## Milestone 15 fixed two adapter gaps — with no visible change in the numbers (yet)
 
 Milestone 15 added `.startOf('day'|'month'|'year')` and recognized `dayjs.tz(date, zone)` (the
 static two-argument form), both confirmed against real Day.js via new differential-battery
-cases. Re-running this exact example afterward: **still 50/549, unchanged.** That's not a sign
-the fix didn't work — it's a sign of exactly _where_ this repo's remaining gap actually lives:
+cases. Re-running this exact example right after: **still 50/549, unchanged.** Not a sign the
+fix didn't work — a sign of exactly _where_ this repo's remaining gap actually lived:
 
-- Nearly every real `.startOf(...)` call here (`dayjs().startOf('day')`, `dayjs().startOf('hour')`,
-  `nowLocal.startOf('day').subtract(...)`, 48 occurrences total) is flagged **`AMBIGUOUS` by the
-  Classifier** before the now-fixed adapter mapping is ever consulted — `"no calendar/time-field
-access, no duration or timezone signal, and no timestamp-like comparison detected from usage
-alone"`. The adapter fix is real and verified; it simply never gets a turn here.
-- Nearly every real `dayjs.tz(...)` call here passes a **variable**, not a literal
-  (`dayjs.tz(sixDaysAgoDate, APP_TIME_ZONE)`, `dayjs.tz(value, DATE_FORMAT, APP_TIME_ZONE)`) —
-  exactly the one case this tool deliberately won't guess at (confirmed:
-  `dayjs.tz(date, zone)` reinterprets `date`'s wall-clock fields as local time in `zone`,
-  discarding any offset/`Z` of its own — a variable's contents can't be inspected to confirm
-  that's safe). Several real calls also use the **three-argument** form
-  (`dayjs.tz(date, format, zone)`, an explicit parse format) — not yet recognized at all.
+- Nearly every real `.startOf(...)` call here was flagged **`AMBIGUOUS` by the Classifier**
+  before the now-fixed adapter mapping was ever consulted. The adapter fix was real and
+  verified; it simply never got a turn.
+- Nearly every real `dayjs.tz(...)` call here passes a **variable**, not a literal — the one
+  case this tool deliberately won't guess at.
+
+While verifying this, a second real bug turned up in the new `dayjs.tz` mapping itself: a
+real call here, `dayjs.tz('2026-07-05 12:00:00', 'YYYY-MM-DD HH:mm:ss', APP_TIME_ZONE)`, uses
+the timezone plugin's **three-argument** static form (date, explicit parse format, zone) — the
+naive two-element destructure (`const [dateArg, zoneArg] = args`) silently treated the middle
+`format` string as if it were the zone. Fixed with an explicit `args.length !== 2` check before
+mapping anything; the three-argument form now correctly stays manual review instead.
+
+## Milestone 16 is where the rewrite rate actually moved
+
+Milestone 16 taught the Classifier two new signals: a trailing `.isBefore(...)`/`.isAfter(...)`
+call (same signal a bare `<`/`>` comparison already was) and a trailing `.format(...)` call's
+own date-only tokens (`PlainDate` vs `PlainDateTime`). **Rewrite rate went from 9.1% (50/549)
+to 32.6% (179/549)** — exactly the jump Milestone 15's "no visible change" result predicted:
+once the Classifier itself could reach a confident guess, the already-fixed adapter mappings
+(and the pre-existing ones) had real work to do.
+
+This same re-run is also what found the session's most serious bug: a real
+`parsed.isValid() && !parsed.isBefore(threshold)` line crashed the tool entirely.
+`.isBefore`/`.isAfter`/`.isSame` rewrite a `CallExpression` (binds as tightly as any operand,
+e.g. under a surrounding `!`) into a bare `compareFn(...) <op> 0` — a looser-binding
+`BinaryExpression`. Unparenthesized, `!compareFn(...) < 0` parses as `(!compareFn(...)) < 0`,
+not the intended `!(compareFn(...) < 0)` — ts-morph correctly refused to insert it rather than
+silently corrupt the tree. This exact bug was **pre-existing in Moment and date-fns since
+Milestones 7/9**, just never triggered by any fixture or prior real-world run until this one.
+Fixed by wrapping the generated comparison in defensive parentheses in all three adapters that
+have this pattern. The real, verified diff this unlocked (`parsed`'s own origin isn't rewritten
+here — a different, AMBIGUOUS classification — so this is also a live example of the Coherence
+checker's job: `plan`'s coherence warnings for this file flag exactly this, `parsed` read by a
+rewritten site but left un-rewritten at its own origin):
+
+```diff
+       const parsed = dayjs(value as string | number | Date);
+-      return parsed.isValid() && !parsed.isBefore(threshold);
++      return parsed.isValid() && !(Temporal.Instant.compare(parsed, threshold) < 0);
+```
 
 A representative sample of what's still manual review:
 
@@ -83,8 +112,8 @@ A representative sample of what's still manual review:
 - `dayjs(trendEnd).diff(trendStart, 'hour', true)` → _"no Temporal .from constructor mapped for
   Duration"_ — same root cause as the Rocket.Chat example: `.diff(...)` classified `Duration`
   directly has no Temporal constructor to anchor to.
+- `dayjs.tz(sixDaysAgoDate, APP_TIME_ZONE)` → the static form's `date` argument is a variable,
+  not a literal — still the one case this tool won't guess at.
 
 See the root `examples/README.md` for the full list of gaps this exercise surfaced across all
-three libraries, and `examples/luxon-n8n/README.md` for where Milestone 15's fixes _did_ move
-the rewrite count (n8n calls the newly-mapped Luxon constructors directly, unconditionally — no
-Classifier gate in the way).
+three libraries.

@@ -276,7 +276,7 @@ describe('momentAdapter.mapUsageSite', () => {
         chain('a', [{ method: 'isBefore', args: ['b'] }]),
         classification('PlainDate'),
       );
-      expect(result).toMatchObject({ newText: 'Temporal.PlainDate.compare(a, b) < 0' });
+      expect(result).toMatchObject({ newText: '(Temporal.PlainDate.compare(a, b) < 0)' });
     });
 
     it('translates .isAfter(other) via Temporal.<Type>.compare(...) > 0', () => {
@@ -284,7 +284,7 @@ describe('momentAdapter.mapUsageSite', () => {
         chain('a', [{ method: 'isAfter', args: ['b'] }]),
         classification('Instant'),
       );
-      expect(result).toMatchObject({ newText: 'Temporal.Instant.compare(a, b) > 0' });
+      expect(result).toMatchObject({ newText: '(Temporal.Instant.compare(a, b) > 0)' });
     });
 
     it('translates .isSame(other) (1-arg form) via Temporal.<Type>.compare(...) === 0', () => {
@@ -292,7 +292,7 @@ describe('momentAdapter.mapUsageSite', () => {
         chain('a', [{ method: 'isSame', args: ['b'] }]),
         classification('PlainDateTime'),
       );
-      expect(result).toMatchObject({ newText: 'Temporal.PlainDateTime.compare(a, b) === 0' });
+      expect(result).toMatchObject({ newText: '(Temporal.PlainDateTime.compare(a, b) === 0)' });
     });
 
     it('flags .isSame(other, unit) — the granularity form has different semantics than equality', () => {
