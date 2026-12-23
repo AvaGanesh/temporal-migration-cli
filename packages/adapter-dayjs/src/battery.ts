@@ -1,0 +1,319 @@
+/**
+ * Milestone 6 battery: edge-case seeds for the dayjs adapter's mapping
+ * table. Real `dayjs` + `temporal-polyfill` behavior backing the expected
+ * outcomes below was confirmed by hand before writing these cases (see
+ * index.ts's header comment for what was probed and why):
+ *
+ *  - `.month()` zero-indexing, `.day()`'s weekday field (and its exact
+ *    `% 7` relationship to Temporal's `.dayOfWeek`), `.date()`'s rename,
+ *    `.diff(...)` truncation-toward-zero, and `.add`/`.subtract` unit
+ *    normalization all agree with real dayjs across every seed below —
+ *    kept as regression anchors, not hand-checked claims.
+ *  - `.tz(zone)` inherits the already-documented `Temporal.ZonedDateTime.from`
+ *    bracketed-zone gap (adapter-luxon's `.setZone` has the same one) —
+ *    not a new gap, confirmed to reproduce identically here.
+ */
+import dayjs from 'dayjs';
+import dayjsTimezone from 'dayjs/plugin/timezone.js';
+import dayjsUtc from 'dayjs/plugin/utc.js';
+import { getTemporalValidationGlobal } from '@temporal-migrate/core';
+import type {
+  Classification,
+  ParsedCallChain,
+  TemporalType,
+  ValidationCase,
+  ValidationGlobals,
+} from '@temporal-migrate/core';
+
+// .tz(...) (exercised by the 'dayjs-tz-zonedDateTime' case below) only
+// exists once these two plugins are loaded — bare dayjs has no timezone
+// support at all, matching any real codebase that calls .tz(...).
+dayjs.extend(dayjsUtc);
+dayjs.extend(dayjsTimezone);
+
+export function getDayjsValidationGlobals(): ValidationGlobals {
+  return { old: { dayjs }, new: getTemporalValidationGlobal() };
+}
+
+function cls(guess: TemporalType): Classification {
+  return { usageSiteId: 'battery', guess, confidence: 'high', reason: 'battery' };
+}
+
+function passthroughChain(newTexts: string[]): ParsedCallChain {
+  return { usageSiteId: 'battery', rootText: newTexts[0]!, links: [] };
+}
+
+function passthroughOld(oldTexts: string[]): string {
+  return oldTexts[0]!;
+}
+
+/** Every case below has a single dayjs(seed) origin; this is their shared shape. */
+function dayjsOrigin(guess: TemporalType) {
+  return {
+    classification: cls(guess),
+    buildChain: (seed: string): ParsedCallChain => ({
+      usageSiteId: 'battery',
+      rootText: 'dayjs',
+      links: [{ method: '', args: [seed] }],
+    }),
+    buildOldExpression: (seed: string) => `dayjs(${seed})`,
+  };
+}
+
+export function buildDayjsValidationCases(): ValidationCase[] {
+  return [
+    {
+      id: 'dayjs-parse-plainDate',
+      description: 'dayjs(seed) classified PlainDate',
+      origins: [dayjsOrigin('PlainDate')],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: ".format('YYYY-MM-DD')", new: '.toString()' },
+      seedCases: [
+        { description: 'leap day', seeds: ["'2024-02-29'"] },
+        { description: 'year boundary', seeds: ["'2023-12-31'"] },
+      ],
+    },
+    {
+      id: 'dayjs-month-accessor',
+      description: '.month() (zero-indexed) classified PlainDate',
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'month', args: [] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).month()`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'January (zero)', seeds: ["'2024-01-15'"] },
+        { description: 'December (eleven)', seeds: ["'2024-12-15'"] },
+      ],
+    },
+    {
+      id: 'dayjs-day-weekday',
+      description: '.day() (weekday, 0=Sun..6=Sat) classified PlainDate',
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'day', args: [] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).day()`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      // A full week, including Sunday — the one day where dayjs (0) and
+      // Temporal's dayOfWeek (7) numerically differ before the % 7.
+      seedCases: [
+        { description: 'Sunday', seeds: ["'2024-03-03'"] },
+        { description: 'Monday', seeds: ["'2024-03-04'"] },
+        { description: 'Tuesday', seeds: ["'2024-03-05'"] },
+        { description: 'Saturday', seeds: ["'2024-03-09'"] },
+      ],
+    },
+    {
+      id: 'dayjs-date-of-month',
+      description: '.date() (day of month) classified PlainDate',
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'date', args: [] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).date()`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [{ description: 'mid-month', seeds: ["'2024-03-15'"] }],
+    },
+    {
+      id: 'dayjs-add-month-clamping',
+      description: ".add(1,'month') classified PlainDate — exercises end-of-month clamping",
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'add', args: ['1', "'month'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).add(1, 'month')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: ".format('YYYY-MM-DD')", new: '.toString()' },
+      seedCases: [{ description: 'Jan 31 + 1 month', seeds: ["'2024-01-31'"] }],
+    },
+    {
+      id: 'dayjs-add-unit-shorthand',
+      description: ".add(1,'w') classified PlainDate — single-letter unit shorthand",
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'add', args: ['1', "'w'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).add(1, 'w')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: ".format('YYYY-MM-DD')", new: '.toString()' },
+      seedCases: [{ description: 'one week forward', seeds: ["'2024-01-01'"] }],
+    },
+    {
+      id: 'dayjs-subtract-days',
+      description: ".subtract(3,'days') classified PlainDate",
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'subtract', args: ['3', "'days'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).subtract(3, 'days')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: ".format('YYYY-MM-DD')", new: '.toString()' },
+      seedCases: [{ description: 'crosses a month boundary backward', seeds: ["'2024-01-01'"] }],
+    },
+    {
+      id: 'dayjs-diff-month-truncation',
+      description:
+        "end.diff(start, 'month') classified PlainDate (two-origin, truncation-sensitive)",
+      origins: [dayjsOrigin('PlainDate'), dayjsOrigin('PlainDate')],
+      buildCombinedChain: (newTexts) => ({
+        usageSiteId: 'battery',
+        rootText: newTexts[1]!, // end
+        links: [{ method: 'diff', args: [newTexts[0]!, "'month'"] }],
+      }),
+      classification: cls('Duration'),
+      combineOld: (oldTexts) => `${oldTexts[1]}.diff(${oldTexts[0]}, 'month')`,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'non-whole month span, forward', seeds: ["'2024-01-01'", "'2024-03-15'"] },
+        {
+          description: 'non-whole month span, reversed (negative)',
+          seeds: ["'2024-03-15'", "'2024-01-01'"],
+        },
+      ],
+    },
+    {
+      id: 'dayjs-diff-default-unit',
+      description:
+        'end.diff(start) with no unit argument classified PlainDateTime (defaults to milliseconds)',
+      origins: [dayjsOrigin('PlainDateTime'), dayjsOrigin('PlainDateTime')],
+      buildCombinedChain: (newTexts) => ({
+        usageSiteId: 'battery',
+        rootText: newTexts[1]!,
+        links: [{ method: 'diff', args: [newTexts[0]!] }],
+      }),
+      classification: cls('Duration'),
+      combineOld: (oldTexts) => `${oldTexts[1]}.diff(${oldTexts[0]})`,
+      observe: { old: '', new: '' },
+      seedCases: [
+        {
+          description: 'sub-second span',
+          seeds: ["'2024-01-01T00:00:00.100'", "'2024-01-01T00:00:00.900'"],
+        },
+      ],
+    },
+    {
+      id: 'dayjs-format-tokens',
+      description: ".format('YYYY-MM-DD HH:mm:ss') classified PlainDateTime",
+      origins: [
+        {
+          classification: cls('PlainDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'format', args: ["'YYYY-MM-DD HH:mm:ss'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).format('YYYY-MM-DD HH:mm:ss')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '', new: '' },
+      seedCases: [
+        { description: 'midnight, all-zero time fields', seeds: ["'2024-01-01T00:00:00.000'"] },
+        { description: 'single-digit time components', seeds: ["'2024-03-05T09:07:03.045'"] },
+      ],
+    },
+    {
+      id: 'dayjs-tz-zonedDateTime',
+      description: "dayjs(seed).tz('America/New_York') classified ZonedDateTime",
+      origins: [
+        {
+          classification: cls('ZonedDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'tz', args: ["'America/New_York'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).tz('America/New_York')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('ZonedDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '.valueOf()', new: '.epochMilliseconds' },
+      seedCases: [
+        { description: 'offset-bearing control case', seeds: ["'2024-06-15T10:00:00+02:00'"] },
+      ],
+    },
+  ];
+}

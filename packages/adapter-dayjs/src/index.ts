@@ -1,0 +1,308 @@
+/**
+ * Module 3-for-Day.js — Day.js adapter (Milestone 6 scope).
+ *
+ * Mirrors adapter-luxon's shape (pure lookup-table logic, no ts-morph/AST
+ * access), but Day.js's API differs from Luxon's in ways that are easy to
+ * get silently wrong if ported by analogy rather than verified. All of the
+ * following were confirmed by running real `dayjs` + `temporal-polyfill`
+ * side by side (not assumed):
+ *
+ *  - `dayjs(...)` itself is the constructor call — there's no separate
+ *    `.now()`/`.fromISO()` static method pair like Luxon's `DateTime`.
+ *    `parseCallChain` represents a bare `dayjs()`/`dayjs(iso)` root as a
+ *    first link with an EMPTY method name (`{ method: '', args }`); we
+ *    dispatch on `firstLink.args.length` instead of a method name.
+ *  - `.month()` is zero-indexed (0 = January); Temporal's `.month` is
+ *    one-indexed. Reading it needs `(x.month - 1)`, not a bare rename.
+ *  - `.date()` (day of month, 1-indexed) is Temporal's `.day` — a rename.
+ *    `.day()` is the WEEKDAY (0 = Sunday .. 6 = Saturday) — a completely
+ *    different field. It is NOT a different numbering scheme from
+ *    Temporal's `.dayOfWeek` (1 = Monday .. 7 = Sunday) the way it first
+ *    looks: Mon–Sat are numerically identical (1..6 both ways) and only
+ *    Sunday differs (0 vs 7), so `(x.dayOfWeek % 7)` is an exact,
+ *    confidently-correct translation, not a guess.
+ *  - `.add(n, unit)`/`.subtract(n, unit)` take a (number, unit-string) pair;
+ *    Temporal's `.add`/`.subtract` take a Duration-like object. The unit
+ *    string must be normalized (dayjs accepts singular/plural/shorthand,
+ *    case-sensitively — lowercase `m` is minute, uppercase `M` is month) to
+ *    Temporal's plural duration-key form.
+ *  - `.diff(other, unit)` returns a plain number, TRUNCATED toward zero by
+ *    default (confirmed: matches `Math.trunc`, not `Math.floor`, including
+ *    for negative differences) — unlike Luxon's `.diff(...).unit`, which is
+ *    a float. `.since(other).total(unit)` alone would silently change the
+ *    value for any non-whole-unit span; `Math.trunc(...)` around it is
+ *    required to preserve behavior. A `.diff(other)` call with no unit
+ *    argument defaults to milliseconds (dayjs's own default) — confirmed,
+ *    not assumed.
+ *  - Day.js has no core-library timezone type without the `dayjs/plugin/timezone`
+ *    plugin; `.tz(zone)` is mapped the same way Luxon's `.setZone` is
+ *    (rename to `.withTimeZone`), inheriting the already-known
+ *    `Temporal.ZonedDateTime.from` bracketed-zone requirement — not a new
+ *    gap, the same one adapter-luxon already documents. Bare `.utc()` has
+ *    no mapping attempted (falls through to the generic "no mapping yet"
+ *    manual-review message): unlike `.tz(zone)`, mapping it correctly would
+ *    need to pick between an Instant- or ZonedDateTime-shaped result
+ *    depending on what the classifier guessed, which isn't a single rename.
+ *  - `.toISOString()`/`.toJSON()`/`.toString()`/`.toDate()`/`.calendar(...)`
+ *    (and any `.add`/`.subtract`/`.diff` unit this adapter doesn't
+ *    recognize, e.g. `quarter` — Temporal's Duration has no quarter unit)
+ *    all fall through to the generic "no mapping yet" manual-review
+ *    message rather than being guessed at.
+ */
+import type {
+  CallChainLink,
+  Classification,
+  LibraryAdapter,
+  MappingResult,
+  ParsedCallChain,
+  TemporalType,
+} from '@temporal-migrate/core';
+import { buildDayjsValidationCases, getDayjsValidationGlobals } from './battery.js';
+import { translateFormat } from './formatTokens.js';
+
+function rewrite(
+  usageSiteId: string,
+  newText: string,
+  requiresTemporalImport: boolean,
+): MappingResult {
+  return { type: 'rewrite', usageSiteId, newText, requiresTemporalImport };
+}
+
+function manualReview(usageSiteId: string, reason: string): MappingResult {
+  return { type: 'manual-review', usageSiteId, reason };
+}
+
+const NOW_CONSTRUCTOR: Partial<Record<TemporalType, string>> = {
+  Instant: 'Temporal.Now.instant()',
+  ZonedDateTime: 'Temporal.Now.zonedDateTimeISO()',
+  PlainDate: 'Temporal.Now.plainDateISO()',
+  PlainDateTime: 'Temporal.Now.plainDateTimeISO()',
+  PlainTime: 'Temporal.Now.plainTimeISO()',
+};
+
+const FROM_CONSTRUCTOR: Partial<Record<TemporalType, string>> = {
+  Instant: 'Temporal.Instant.from',
+  ZonedDateTime: 'Temporal.ZonedDateTime.from',
+  PlainDate: 'Temporal.PlainDate.from',
+  PlainDateTime: 'Temporal.PlainDateTime.from',
+  PlainTime: 'Temporal.PlainTime.from',
+};
+
+// Zero-arg method calls that rename directly to a same-meaning Temporal
+// property. Deliberately excludes 'date' and 'day' — see buildRewrite,
+// which wraps those two instead of a bare rename (index-base/field shift).
+const FIELD_GETTER_RENAME: Record<string, string> = {
+  year: 'year',
+  hour: 'hour',
+  minute: 'minute',
+  second: 'second',
+  millisecond: 'millisecond',
+};
+
+// dayjs's unit strings, normalized to Temporal's Duration-like plural keys.
+// Case-sensitive on purpose: lowercase 'm' is minute, uppercase 'M' is month.
+// 'quarter'/'quarters'/'Q' is deliberately absent — Temporal's Duration has
+// no quarter unit, and quarter = 3 months isn't a safe mechanical rename.
+const UNIT_TO_DURATION_KEY: Record<string, string> = {
+  year: 'years',
+  years: 'years',
+  y: 'years',
+  month: 'months',
+  months: 'months',
+  M: 'months',
+  week: 'weeks',
+  weeks: 'weeks',
+  w: 'weeks',
+  day: 'days',
+  days: 'days',
+  d: 'days',
+  hour: 'hours',
+  hours: 'hours',
+  h: 'hours',
+  minute: 'minutes',
+  minutes: 'minutes',
+  m: 'minutes',
+  second: 'seconds',
+  seconds: 'seconds',
+  s: 'seconds',
+  millisecond: 'milliseconds',
+  milliseconds: 'milliseconds',
+  ms: 'milliseconds',
+};
+
+const METHOD_MAP: Record<string, (args: string[]) => string> = {
+  tz: (args) => `withTimeZone(${args.join(', ')})`,
+};
+
+function stripQuotes(text: string): string {
+  return text.replace(/^['"]|['"]$/g, '');
+}
+
+/** `.add(amount, unit)` / `.subtract(amount, unit)` -> `.add({ <plural-unit>: amount })`. */
+function translateAddSubtract(
+  usageSiteId: string,
+  temporalMethod: 'add' | 'subtract',
+  args: string[],
+): { ok: true; suffix: string } | { ok: false; result: MappingResult } {
+  const [amount, unitArgRaw] = args;
+  if (amount === undefined || unitArgRaw === undefined) {
+    return {
+      ok: false,
+      result: manualReview(usageSiteId, `.${temporalMethod}(...) needs both an amount and a unit`),
+    };
+  }
+  const unit = stripQuotes(unitArgRaw);
+  const key = UNIT_TO_DURATION_KEY[unit];
+  if (!key) {
+    return {
+      ok: false,
+      result: manualReview(usageSiteId, `unsupported .${temporalMethod}(...) unit '${unit}'`),
+    };
+  }
+  return { ok: true, suffix: `${temporalMethod}({ ${key}: ${amount} })` };
+}
+
+function buildRewrite(
+  usageSiteId: string,
+  rootText: string,
+  links: CallChainLink[],
+  guess: TemporalType,
+): MappingResult {
+  let text = rootText;
+  let i = 0;
+
+  while (i < links.length) {
+    const link = links[i];
+
+    if (link.method === 'format') {
+      if (i !== links.length - 1) {
+        return manualReview(
+          usageSiteId,
+          '.format(...) must be the final call in the chain to translate',
+        );
+      }
+      const result = translateFormat(text, link.args[0], guess);
+      if (!result.ok) return manualReview(usageSiteId, result.reason);
+      text = result.expr;
+      i += 1;
+      continue;
+    }
+
+    if (link.method === 'month' && link.args.length === 0) {
+      text = `(${text}.month - 1)`;
+      i += 1;
+      continue;
+    }
+
+    if (link.method === 'day' && link.args.length === 0) {
+      text = `(${text}.dayOfWeek % 7)`;
+      i += 1;
+      continue;
+    }
+
+    if (link.method === 'date' && link.args.length === 0) {
+      text += '.day';
+      i += 1;
+      continue;
+    }
+
+    if (link.method === 'add' || link.method === 'subtract') {
+      const translated = translateAddSubtract(usageSiteId, link.method, link.args);
+      if (!translated.ok) return translated.result;
+      text += `.${translated.suffix}`;
+      i += 1;
+      continue;
+    }
+
+    if (link.method === 'diff') {
+      const [other, unitArgRaw, floatArgRaw] = link.args;
+      if (other === undefined) {
+        return manualReview(usageSiteId, '.diff(...) needs at least one argument');
+      }
+      const unit = unitArgRaw ? stripQuotes(unitArgRaw) : 'millisecond';
+      const key = UNIT_TO_DURATION_KEY[unit];
+      if (!key) {
+        return manualReview(usageSiteId, `unsupported .diff(...) unit '${unit}'`);
+      }
+      // relativeTo is required whenever the requested unit is calendar-based
+      // (months/years/weeks are variable-length) — Luxon's adapter never
+      // needed this because it only ever collapses an exact-matching-unit
+      // .diff(x,'days').days shape; this adapter supports .diff(other, ANY
+      // unit), so it must supply relativeTo unconditionally (harmless for
+      // uniform units like hours/seconds too).
+      const totalExpr = `${text}.since(${other}).total({ unit: '${key}', relativeTo: ${other} })`;
+      text = floatArgRaw === 'true' ? totalExpr : `Math.trunc(${totalExpr})`;
+      i += 1;
+      continue;
+    }
+
+    if (link.args.length === 0 && FIELD_GETTER_RENAME[link.method]) {
+      text += `.${FIELD_GETTER_RENAME[link.method]}`;
+      i += 1;
+      continue;
+    }
+
+    const mapper = METHOD_MAP[link.method];
+    if (!mapper) {
+      return manualReview(usageSiteId, `.${link.method}(...) has no dayjs -> Temporal mapping yet`);
+    }
+    text += `.${mapper(link.args)}`;
+    i += 1;
+  }
+
+  // Only the root constructor (Temporal.Now.xyz()/Temporal.Xyz.from(...))
+  // ever introduces a `Temporal.` reference; every method link appended
+  // above never does on its own.
+  return rewrite(usageSiteId, text, text.includes('Temporal.'));
+}
+
+export const dayjsAdapter: LibraryAdapter = {
+  libraryName: 'dayjs',
+  mutatesInPlace: false,
+  formatTokenDialect: 'moment',
+  validationCases: buildDayjsValidationCases(),
+  getValidationGlobals: getDayjsValidationGlobals,
+
+  mapUsageSite(chain: ParsedCallChain, classification: Classification): MappingResult {
+    const guess = classification.guess;
+    if (guess === 'AMBIGUOUS') {
+      // Precondition violated: the Rewriter must filter AMBIGUOUS sites out
+      // before ever calling an adapter.
+      return manualReview(chain.usageSiteId, 'classifier marked this usage site AMBIGUOUS');
+    }
+
+    if (chain.rootText === 'dayjs') {
+      const [firstLink, ...rest] = chain.links;
+      if (!firstLink || firstLink.method !== '') {
+        return manualReview(chain.usageSiteId, 'dayjs referenced with no constructor call');
+      }
+      if (firstLink.args.length === 0) {
+        const ctor = NOW_CONSTRUCTOR[guess];
+        if (!ctor) {
+          return manualReview(chain.usageSiteId, `no Temporal.Now constructor mapped for ${guess}`);
+        }
+        return buildRewrite(chain.usageSiteId, ctor, rest, guess);
+      }
+      if (firstLink.args.length === 1) {
+        const ctor = FROM_CONSTRUCTOR[guess];
+        if (!ctor) {
+          return manualReview(
+            chain.usageSiteId,
+            `no Temporal .from constructor mapped for ${guess}`,
+          );
+        }
+        const newRoot = `${ctor}(${firstLink.args[0]})`;
+        return buildRewrite(chain.usageSiteId, newRoot, rest, guess);
+      }
+      return manualReview(
+        chain.usageSiteId,
+        'dayjs(...) called with a custom format/locale/strict argument — needs manual review',
+      );
+    }
+
+    // A plain variable/expression: assume it already holds a Temporal value
+    // from its own (independently rewritten) origin site, and translate
+    // only the remaining method links.
+    return buildRewrite(chain.usageSiteId, chain.rootText, chain.links, guess);
+  },
+};

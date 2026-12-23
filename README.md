@@ -7,9 +7,9 @@ date edge cases before anything is applied. Every run produces a diff + report �
 never auto-commits a rewrite.
 
 > **Status: early build.** Scanner, Classifier, Adapter+Rewriter, the Validation harness, and
-> format-token translation exist so far, and only for Luxon. See [Build status](#build-status)
-> below for what's implemented vs. planned, including known correctness gaps the Validation
-> harness surfaces.
+> format-token translation are wired up for **Luxon and Day.js**; date-fns and Moment are not
+> started. See [Build status](#build-status) below for what's implemented vs. planned,
+> including known correctness gaps the Validation harness surfaces.
 
 ## Why
 
@@ -20,14 +20,14 @@ while treating anything ambiguous as a hard stop for manual review rather than a
 
 ## Build status
 
-| Module                                 | Status         | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Scanner                             | ✅ Luxon only  | Finds import bindings, climbs full call chains into one `UsageSite`, follows reassigned variables, tags `flowContext` signals                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| 2. Classifier                          | ✅ Luxon only  | Heuristic rule set: `UsageSite[] → Classification[]`, everything not confidently matched is flagged `AMBIGUOUS`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 3. Adapter system + Rewriter           | ✅ Luxon only  | `ParsedCallChain → RewriteRule \| ManualReviewFlag` lookup table + ts-morph rewrite, unified diff per file. Known gaps below — Milestone 4 catches them systematically.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 4. Validation harness                  | ✅ Luxon only  | Two parts, both wired into the CLI's new `validate` command: a **coherence checker** (flags a rewritten site that reads a variable whose own origin was left un-rewritten) and an **execution-based battery** (runs real `luxon` vs. real `Temporal` code over DST/leap-year/boundary seeds and reports disagreements). Findings below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 5. Polyfill & format-token translation | ✅ Luxon only  | Polyfill injection was already covered by Milestone 3's import management (swaps the source-library import for `temporal-polyfill`'s `Temporal`, reference-counted). New here: `.toFormat(...)` (a safelisted set of numeric tokens) and `.toISODate()` translate to exact Temporal equivalents, confirmed byte-for-byte against real Luxon by the Validation harness. Everything else format/serialization-shaped (`.toISO`, `.toISOTime`, `.toLocaleString`, `.toHTTP`, `.toRFC2822`, `.toSQL`, `.toString`, locale-dependent/2-digit-year/12-hour-clock tokens) stays manual-review — confirmed, not assumed, to have no exact equivalent. Scoped adapter-only: the Classifier is untouched, so a chain with no _other_ confident signal (e.g. `DateTime.now().plus({days:7}).toFormat(...)`, `fixtures/luxon/03-chained-format.ts`) still falls through to `AMBIGUOUS` before ever reaching this translator. |
-| 6. date-fns / Day.js / Moment adapters | ⏳ not started | Luxon first because its API surface is simplest; Moment last because of in-place mutation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Module                                 | Status                                      | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Scanner                             | ✅ Luxon, Day.js                            | Finds import bindings, climbs full call chains into one `UsageSite`, follows reassigned variables, tags `flowContext` signals. Adding a library is one entry in `LIBRARY_MATCHERS`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| 2. Classifier                          | ✅ library-agnostic                         | Heuristic rule set: `UsageSite[] → Classification[]`, everything not confidently matched is flagged `AMBIGUOUS`. Pure text/regex heuristics, untouched since Milestone 2 — every later adapter (Day.js included) works within what it already detects rather than extending it.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 3. Adapter system + Rewriter           | ✅ Luxon, Day.js                            | `ParsedCallChain → RewriteRule \| ManualReviewFlag` lookup table + ts-morph rewrite, unified diff per file. Known gaps below — Milestone 4 catches them systematically. `runRewriter` now filters `UsageSite`s to `site.library === adapter.libraryName` (Milestone 6) — needed the moment a second library existed to scan alongside the first.                                                                                                                                                                                                                                                                                                                                                                          |
+| 4. Validation harness                  | ✅ Luxon, Day.js                            | Two parts, both wired into the CLI's `validate --library <name>` command: a **coherence checker** (flags a rewritten site that reads a variable whose own origin was left un-rewritten) and an **execution-based battery** (runs real `luxon`/`dayjs` vs. real `Temporal` code over DST/leap-year/boundary seeds and reports disagreements). Findings below.                                                                                                                                                                                                                                                                                                                                                              |
+| 5. Polyfill & format-token translation | ✅ Luxon, Day.js                            | Polyfill injection was already covered by Milestone 3's import management (swaps the source-library import for `temporal-polyfill`'s `Temporal`, reference-counted). `.toFormat(...)`/`.format(...)` (a safelisted set of numeric tokens per library's own token dialect) and `.toISODate()` translate to exact Temporal equivalents, confirmed byte-for-byte against the real library by the Validation harness. Everything else format/serialization-shaped stays manual-review — confirmed, not assumed, to have no exact equivalent. Scoped adapter-only both times: the Classifier is untouched, so a chain with no _other_ confident signal still falls through to `AMBIGUOUS` before ever reaching the translator. |
+| 6. date-fns / Day.js / Moment adapters | ✅ Day.js · ⏳ date-fns, Moment not started | Day.js done (Milestone 6) — closest to Luxon's API shape (fluent, immutable), so it went first. Known gaps below. date-fns (functional, not fluent) and Moment (mutates in place) remain; Moment last because of in-place mutation, per the original plan.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 Full milestone-by-milestone plan lives in project history/planning docs, not checked into
 the repo.
@@ -63,6 +63,43 @@ See `fixtures/luxon/05-diff-duration.ts`, `06-reassignment.ts`, `02-parse-and-co
 `04-timezone.ts` for the coherence examples, and `packages/adapter-luxon/src/battery.ts` for
 the full seed list backing the execution-based findings.
 
+### Known gaps in the Milestone 6 Day.js adapter
+
+All confirmed by running real `dayjs` (plus `temporal-polyfill`) side by side, not assumed —
+see `packages/adapter-dayjs/src/index.ts`'s header comment and `battery.ts` for the full detail:
+
+- **`.month()` is zero-indexed** (0 = January); Temporal's `.month` is one-indexed. Reading it
+  translates to `(x.month - 1)`, not a bare rename — confirmed, not a guess.
+- **`.date()` vs `.day()` is a trap, but a smaller one than it first looks.** `.date()` (day of
+  month) renames cleanly to Temporal's `.day`. `.day()` is the _weekday_ (0=Sun..6=Sat) — a
+  different field, which first looks like a different numbering scheme from Temporal's
+  `.dayOfWeek` (1=Mon..7=Sun) too. It isn't: Mon–Sat are numerically identical both ways: only
+  Sunday differs (0 vs 7), so `(x.dayOfWeek % 7)` is an exact translation, confirmed across a
+  full week in the battery — not a manual-review punt.
+- **`.diff(other, unit)` truncates toward zero by default** (confirmed via `Math.trunc`, not
+  `Math.floor` — matters for negative differences), unlike Luxon's `.diff(...).unit`, which is
+  a float. The rewrite wraps `.since(other).total(...)` in `Math.trunc(...)` to match. A unit
+  isn't required by dayjs (`.diff(other)` alone defaults to milliseconds) — the adapter
+  reproduces that default rather than treating a missing unit as an error.
+- **`.total(...)` needs an explicit `relativeTo`** for calendar units (months/years/weeks are
+  variable-length) — the Duration from two `PlainDate`s' `.since()` doesn't carry one on its
+  own. Luxon's adapter never hit this because it only ever collapses an exact-matching-unit
+  `.diff(x,'days').days` shape (always `'days'`, never a calendar unit); this adapter supports
+  `.diff(other, ANY unit)`, so it always supplies `relativeTo: other` — a real bug this
+  milestone's own battery caught before it shipped, not a hand-checked claim.
+- **`.tz(zone)` inherits the already-documented `ZonedDateTime.from` bracketed-zone gap** (same
+  one Luxon's `.setZone` has) — not new, confirmed to reproduce identically. Bare `.utc()` has
+  no mapping attempted at all (falls to manual-review): unlike `.tz(zone)`, a correct mapping
+  would need to pick between an `Instant`- or `ZonedDateTime`-shaped result depending on the
+  classifier's guess, which isn't a single rename.
+- **`.add`/`.subtract`/`.diff` unit strings are normalized through a safelist** (full
+  word/plural/single-letter shorthand, case-sensitive — lowercase `m` is minute, uppercase `M`
+  is month). `quarter`/`quarters`/`Q` is deliberately excluded: Temporal's `Duration` has no
+  quarter unit, and "3 months" isn't a safe mechanical rename to attempt here.
+- **Same adapter-only scoping as Milestone 5**: the Classifier is untouched, so e.g.
+  `fixtures/dayjs/03-chained-format.ts`'s `dayjs().add(7, 'day').format('YYYY-MM-DD')` (no
+  other classifying signal) still falls through to `AMBIGUOUS`.
+
 ### Scope note on Milestone 5 (format-token translation)
 
 `.toFormat(...)`/`.toISODate()` translation lives entirely in `adapter-luxon`
@@ -83,16 +120,22 @@ temporal-migrate/
 │   ├── core/           # scanner.ts, classifier.ts, rewriter.ts, shared types — the
 │   │                    # library-agnostic engine
 │   ├── adapter-luxon/  # Luxon -> Temporal mapping table (LibraryAdapter implementation)
-│   └── cli/            # commander-based CLI wrapping core + adapter-luxon
+│   ├── adapter-dayjs/  # Day.js -> Temporal mapping table (LibraryAdapter implementation)
+│   └── cli/            # commander-based CLI wrapping core + each adapter
 ├── fixtures/
-│   └── luxon/   # sample source files USING Luxon — input for the scanner/classifier/
-│                # rewriter tests, not tests themselves (packages/*/src/*.test.ts are)
+│   ├── luxon/   # sample source files USING Luxon — input for the scanner/classifier/
+│   │            # rewriter tests, not tests themselves (packages/*/src/*.test.ts are)
+│   └── dayjs/   # same idea, for Day.js
 └── .github/workflows/ci.yml
 ```
 
-`core` is deliberately kept library-agnostic: adding a 5th source library later means adding
-a new `packages/adapter-*` package and a `fixtures/<library>/` set, not touching the scanner,
-classifier, or rewriter internals.
+`core` is deliberately kept library-agnostic: adding a new source library means adding a new
+`packages/adapter-*` package and a `fixtures/<library>/` set, plus one entry in the Scanner's
+`LIBRARY_MATCHERS` and the CLI's adapter registry — not touching the classifier or rewriter
+internals. Day.js (Milestone 6) is the first adapter built after Luxon, and it confirmed that
+promise: the Rewriter needed exactly one fix (filtering `UsageSite`s by `site.library`, since
+nothing had ever scanned two libraries' worth of sites in one run before), and the Classifier
+needed none.
 
 ## Getting started
 
@@ -111,15 +154,23 @@ pnpm -r test
 node packages/cli/dist/index.js scan fixtures/luxon --json report.json
 node packages/cli/dist/index.js plan fixtures/luxon --json plan.json
 node packages/cli/dist/index.js validate fixtures/luxon --json validate.json
+
+# plan/validate default to --library luxon; pass --library dayjs to target Day.js instead
+node packages/cli/dist/index.js plan fixtures/dayjs --library dayjs
+node packages/cli/dist/index.js validate fixtures/dayjs --library dayjs
 ```
 
 `scan` prints a per-library/per-file usage summary and optionally writes the raw
-`UsageSite[]` JSON. `plan` runs the full scan → classify → rewrite pipeline, prints a unified
-diff per file plus the manual-review list and the coherence warnings, as a dry run — it never
-writes to disk. `validate` runs the same pipeline's coherence check plus the adapter's
-execution-based edge-case battery (DST, leap years, boundaries — the battery is independent of
-the scanned path, since it tests the adapter's mapping table itself, not anything found by the
-scan). `apply` (actually writing the rewrite to disk, gated on validation) doesn't exist yet.
+`UsageSite[]` JSON — it scans for every library the Scanner knows about (Luxon and Day.js) in
+one pass. `plan` and `validate` instead target exactly one library per invocation via
+`--library` (default `luxon`): the full scan → classify → rewrite pipeline only ever runs one
+adapter at a time, and `UsageSite`s belonging to a different library are silently excluded from
+that run rather than fed into the wrong adapter. `plan` prints a unified diff per file plus the
+manual-review list and the coherence warnings, as a dry run — it never writes to disk.
+`validate` runs the same pipeline's coherence check plus the adapter's execution-based
+edge-case battery (DST, leap years, boundaries — the battery is independent of the scanned
+path, since it tests the adapter's mapping table itself, not anything found by the scan).
+`apply` (actually writing the rewrite to disk, gated on validation) doesn't exist yet.
 
 ## Development
 

@@ -5,5 +5,9 @@
     "rootDir": "./src"
   },
   "include": ["src/**/*"],
-  "references": [{ "path": "../core" }, { "path": "../adapter-luxon" }]
+  "references": [
+    { "path": "../core" },
+    { "path": "../adapter-luxon" },
+    { "path": "../adapter-dayjs" }
+  ]
 }

@@ -36,6 +36,22 @@ importers:
         specifier: ^2.1.4
         version: 2.1.9(@types/node@20.19.43)
 
+  packages/adapter-dayjs:
+    dependencies:
+      '@temporal-migrate/core':
+        specifier: workspace:*
+        version: link:../core
+      dayjs:
+        specifier: ^1.11.13
+        version: 1.11.23
+    devDependencies:
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.4
+        version: 2.1.9(@types/node@20.19.43)
+
   packages/adapter-luxon:
     dependencies:
       '@temporal-migrate/core':
@@ -57,6 +73,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@temporal-migrate/adapter-dayjs':
+        specifier: workspace:*
+        version: link:../adapter-dayjs
       '@temporal-migrate/adapter-luxon':
         specifier: workspace:*
         version: link:../adapter-luxon
@@ -609,6 +628,9 @@ packages:
   cross-spawn@7.0.6:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
     engines: {node: '>= 8'}
+
+  dayjs@1.11.23:
+    resolution: {integrity: sha512-QDTCU0M0MxR3hQfnlDJfwekQiaanm1ubOD231u73WBckQ/fsamwRLiE2GBz6D3a/xF1NgfiDLJjXBa1hYOYTtQ==}
 
   debug@4.4.3:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
@@ -1478,6 +1500,8 @@ snapshots:
       path-key: 3.1.1
       shebang-command: 2.0.0
       which: 2.0.2
+
+  dayjs@1.11.23: {}
 
   debug@4.4.3:
     dependencies:
