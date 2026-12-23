@@ -28,7 +28,7 @@
     "node": ">=20"
   },
   "bin": {
-    "temporal-migrate": "./dist/index.js"
+    "temporal-migrate": "dist/index.js"
   },
   "files": [
     "dist"
