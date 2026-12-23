@@ -23,21 +23,16 @@ const result = runRewriter({
   adapter: dateFnsAdapter,
 });
 
-function diffFor(fileName: string) {
-  const fileDiff = result.fileDiffs.find((f) => f.file.endsWith(fileName));
-  if (!fileDiff)
-    throw new Error(`no FileDiff for ${fileName} — was it expected to have zero rewrites?`);
-  return fileDiff.diff;
-}
-
 describe('end-to-end: scan -> classify -> dateFnsAdapter -> runRewriter on the fixtures', () => {
   it(
-    "produces no FileDiff for every fixture except 02 — date-fns's functional style is structurally " +
-      "invisible to the Classifier's dot-chain text patterns (see index.ts), so only the " +
-      'relational-comparison path (fixture 02) ever reaches a confident classification',
+    "produces no FileDiff at all — date-fns's functional style is structurally invisible to the " +
+      "Classifier's dot-chain text patterns (see index.ts), and the one site that DOES reach a " +
+      "confident classification (02's relational-comparison path) still can't be safely rewritten " +
+      'alone (see the next test)',
     () => {
       for (const f of [
         '01-basic-parse.ts',
+        '02-parse-and-compare.ts',
         '03-chained-format.ts',
         '04-diff-duration.ts',
         '05-stored-on-object.ts',
@@ -48,12 +43,21 @@ describe('end-to-end: scan -> classify -> dateFnsAdapter -> runRewriter on the f
     },
   );
 
-  it('rewrites the confidently-classified Instant site in 02 (via the comparison-against-native-Date signal)', () => {
-    const diff = diffFor('02-parse-and-compare.ts');
-    expect(diff).toContain('Temporal.Instant.from(dateStr)');
-    // `new Date()` itself is never scanned — it isn't an import from date-fns.
-    expect(diff).toContain('new Date()');
-  });
+  it(
+    'flags the confidently-classified Instant site in 02 for manual review, not a rewrite — ' +
+      "it's compared via bare `<` against `new Date()`, which is never scanned (not a date-fns " +
+      'import) and so can never be confirmed as a matching Temporal type; Temporal throws on ' +
+      'implicit valueOf()-based comparison, so rewriting `parsed` alone would produce a ' +
+      'runtime-throwing comparison (the Milestone 10 cross-cutting fix)',
+    () => {
+      const parsedSite = sites.find(
+        (s) => s.file.endsWith('02-parse-and-compare.ts') && s.chainText === 'parseISO(dateStr)',
+      );
+      const flag = result.manualReviewFlags.find((f) => f.usageSiteId === parsedSite?.id);
+      expect(flag).toBeDefined();
+      expect(flag?.reason).toContain('compared with a bare relational operator');
+    },
+  );
 
   it(
     "flags all three sites in 03 (nested addDays/format) as AMBIGUOUS — date-fns's nesting " +
@@ -89,15 +93,21 @@ describe('end-to-end: scan -> classify -> dateFnsAdapter -> runRewriter on the f
     },
   );
 
-  it('flags exactly the 9 AMBIGUOUS sites for manual review, and rewrites the other 1', () => {
-    const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
-    expect(ambiguousCount).toBe(9);
-    expect(result.manualReviewFlags).toHaveLength(9);
+  it(
+    'flags exactly the 9 AMBIGUOUS sites plus the 1 comparison-downgraded site for manual ' +
+      "review, and rewrites none — the Classifier confidently guesses Instant for 10 sites' " +
+      "worth of classification, but the comparison fix means none of this fixture set's sites " +
+      'can be safely rewritten end to end',
+    () => {
+      const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
+      expect(ambiguousCount).toBe(9);
+      expect(result.manualReviewFlags).toHaveLength(10);
 
-    const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
-    expect(totalRewritten).toBe(1);
-    expect(sites).toHaveLength(10);
-  });
+      const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
+      expect(totalRewritten).toBe(0);
+      expect(sites).toHaveLength(10);
+    },
+  );
 
   it('never lets a manual-review site slip into a rewrite, or vice versa', () => {
     const rewrittenIds = new Set(result.fileDiffs.flatMap((f) => f.rewrittenSiteIds));

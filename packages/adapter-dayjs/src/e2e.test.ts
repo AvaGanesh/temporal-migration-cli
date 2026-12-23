@@ -42,11 +42,18 @@ describe('end-to-end: scan -> classify -> dayjsAdapter -> runRewriter on the fix
     }
   });
 
-  it('rewrites both confidently-classified Instant sites in 02', () => {
-    const diff = diffFor('02-parse-and-compare.ts');
-    expect(diff).toContain('Temporal.Instant.from(dateStr)');
-    expect(diff).toContain('Temporal.Now.instant()');
-  });
+  it(
+    'rewrites both confidently-classified Instant sites in 02, and rewrites the bare `<` ' +
+      'comparison itself into Temporal.Instant.compare(...) — Temporal throws on implicit ' +
+      '`<`/`>` (Milestone 10), so leaving the original operator in place would throw at runtime',
+    () => {
+      const diff = diffFor('02-parse-and-compare.ts');
+      expect(diff).toContain('Temporal.Instant.from(dateStr)');
+      expect(diff).toContain('Temporal.Now.instant()');
+      expect(diff).toContain('Temporal.Instant.compare(parsed, today) < 0');
+      expect(diff).not.toMatch(/^\+.*parsed < today/m);
+    },
+  );
 
   it('rewrites the ZonedDateTime site in 04, leaving the AMBIGUOUS toISOString() site alone', () => {
     const diff = diffFor('04-timezone.ts');
