@@ -9,12 +9,14 @@ function findingFor(caseId: string, seedDescription: string) {
 }
 
 describe('runValidationBattery(dayjsAdapter) against real dayjs + real temporal-polyfill', () => {
-  it('reproduces the already-documented ZonedDateTime bracketed-zone gap via .tz(...) — not a new gap', () => {
-    const finding = findingFor('dayjs-tz-zonedDateTime', 'offset-bearing control case');
-    expect(finding).toBeDefined();
-    expect(finding?.old).toMatchObject({ threw: false });
-    expect(finding?.new).toMatchObject({ threw: true, errorName: 'RangeError' });
-  });
+  it(
+    'FIXED (Milestone 11): .tz(...) on an offset-bearing seed no longer throws — ' +
+      'Temporal.Instant.from(...).toZonedDateTimeISO(...) only needs an offset, unlike the old ' +
+      'ZonedDateTime.from(...).withTimeZone(...) rewrite, which demanded a bracketed zone',
+    () => {
+      expect(findingFor('dayjs-tz-zonedDateTime', 'offset-bearing control case')).toBeUndefined();
+    },
+  );
 
   it('agrees exactly on .month() zero-indexing for both January and December', () => {
     expect(findingFor('dayjs-month-accessor', 'January (zero)')).toBeUndefined();
@@ -61,7 +63,7 @@ describe('runValidationBattery(dayjsAdapter) against real dayjs + real temporal-
     expect(findingFor('dayjs-parse-plainDate', 'year boundary')).toBeUndefined();
   });
 
-  it('produces exactly the 1 known (inherited, already-documented) mismatch and no others', () => {
-    expect(findings).toHaveLength(1);
+  it('produces zero mismatches — the one known gap was fixed in Milestone 11', () => {
+    expect(findings).toHaveLength(0);
   });
 });

@@ -23,20 +23,27 @@ describe('runValidationBattery(luxonAdapter) against real luxon + real temporal-
     expect(finding?.new).toMatchObject({ threw: true, errorName: 'RangeError' });
   });
 
-  it('reproduces documented gap #2 for ZonedDateTime across every seed, DST or not — Temporal.ZonedDateTime.from requires a bracketed zone the rewrite never supplies', () => {
-    const seedDescriptions = [
-      'DST spring-forward gap wall-clock (no offset)',
-      'DST fall-back ambiguous wall-clock (no offset)',
-      'offset-bearing control case',
-      'offset-less (gap #2)',
-    ];
-    for (const seedDescription of seedDescriptions) {
-      const finding = findingFor('fromISO-setZone-zonedDateTime', seedDescription);
-      expect(finding, `expected a mismatch for "${seedDescription}"`).toBeDefined();
-      expect(finding?.old).toMatchObject({ threw: false });
-      expect(finding?.new).toMatchObject({ threw: true, errorName: 'RangeError' });
-    }
-  });
+  it(
+    'reproduces gap #2 for ZonedDateTime only on offset-less seeds, post-Milestone-11 — ' +
+      'Temporal.Instant.from(...).toZonedDateTimeISO(...) only needs an offset, so the ' +
+      'offset-bearing control case now agrees with Luxon',
+    () => {
+      const stillMismatched = [
+        'DST spring-forward gap wall-clock (no offset)',
+        'DST fall-back ambiguous wall-clock (no offset)',
+        'offset-less (gap #2)',
+      ];
+      for (const seedDescription of stillMismatched) {
+        const finding = findingFor('fromISO-setZone-zonedDateTime', seedDescription);
+        expect(finding, `expected a mismatch for "${seedDescription}"`).toBeDefined();
+        expect(finding?.old).toMatchObject({ threw: false });
+        expect(finding?.new).toMatchObject({ threw: true, errorName: 'RangeError' });
+      }
+      expect(
+        findingFor('fromISO-setZone-zonedDateTime', 'offset-bearing control case'),
+      ).toBeUndefined();
+    },
+  );
 
   it('agrees on leap-day parsing and a year-boundary date (regression anchors)', () => {
     expect(findingFor('fromISO-plainDate', 'leap day in a leap year')).toBeUndefined();
@@ -58,8 +65,8 @@ describe('runValidationBattery(luxonAdapter) against real luxon + real temporal-
     expect(findingFor('diff-since-total-duration', 'spans Feb in a leap year')).toBeUndefined();
   });
 
-  it('produces exactly the 6 known mismatches and no others', () => {
-    expect(findings).toHaveLength(6);
+  it('produces exactly the 5 known mismatches and no others', () => {
+    expect(findings).toHaveLength(5);
   });
 
   it('agrees exactly on .toFormat(...) for PlainDate and PlainDateTime seeds, including a leap day and midnight', () => {

@@ -55,16 +55,21 @@ describe('end-to-end: scan -> classify -> luxonAdapter -> runRewriter on the fix
     },
   );
 
-  it('rewrites the ZonedDateTime site in 04, leaving the AMBIGUOUS zoned.toISO() site alone', () => {
-    const diff = diffFor('04-timezone.ts');
-    expect(diff).toContain("Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo')");
-    // zoned.toISO() stays untouched — it's a manual-review site, not part of this file's rewrite.
-    const manualReview = result.manualReviewFlags.find((f) => {
-      const site = sites.find((s) => s.id === f.usageSiteId);
-      return site?.file.endsWith('04-timezone.ts') && site.chainText === 'zoned.toISO()';
-    });
-    expect(manualReview).toBeDefined();
-  });
+  it(
+    'rewrites the ZonedDateTime site in 04 via Instant.from(...).toZonedDateTimeISO(...) ' +
+      '(Milestone 11 — ZonedDateTime.from(...).withTimeZone(...) throws on a seed with no ' +
+      'bracketed zone), leaving the AMBIGUOUS zoned.toISO() site alone',
+    () => {
+      const diff = diffFor('04-timezone.ts');
+      expect(diff).toContain("Temporal.Instant.from(isoDate).toZonedDateTimeISO('Asia/Tokyo')");
+      // zoned.toISO() stays untouched — it's a manual-review site, not part of this file's rewrite.
+      const manualReview = result.manualReviewFlags.find((f) => {
+        const site = sites.find((s) => s.id === f.usageSiteId);
+        return site?.file.endsWith('04-timezone.ts') && site.chainText === 'zoned.toISO()';
+      });
+      expect(manualReview).toBeDefined();
+    },
+  );
 
   it('collapses .diff(...).days into .since().total() in 05, without touching its AMBIGUOUS operands', () => {
     const diff = diffFor('05-diff-duration.ts');
@@ -96,16 +101,16 @@ describe('end-to-end: scan -> classify -> luxonAdapter -> runRewriter on the fix
   it('translates .toFormat(...) into a template literal in 11, on a ZonedDateTime-classified chain', () => {
     const diff = diffFor('11-format-token.ts');
     expect(diff).toContain(
-      "`${String(Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').year).padStart(4, '0')}" +
-        "-${String(Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').month).padStart(2, '0')}" +
-        "-${String(Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').day).padStart(2, '0')}`",
+      "`${String(Temporal.Instant.from(isoDate).toZonedDateTimeISO('Asia/Tokyo').year).padStart(4, '0')}" +
+        "-${String(Temporal.Instant.from(isoDate).toZonedDateTimeISO('Asia/Tokyo').month).padStart(2, '0')}" +
+        "-${String(Temporal.Instant.from(isoDate).toZonedDateTimeISO('Asia/Tokyo').day).padStart(2, '0')}`",
     );
   });
 
   it('translates .toISODate() into .toPlainDate().toString() in 12, on a ZonedDateTime-classified chain', () => {
     const diff = diffFor('12-isodate.ts');
     expect(diff).toContain(
-      "Temporal.ZonedDateTime.from(isoDate).withTimeZone('Asia/Tokyo').toPlainDate().toString()",
+      "Temporal.Instant.from(isoDate).toZonedDateTimeISO('Asia/Tokyo').toPlainDate().toString()",
     );
   });
 

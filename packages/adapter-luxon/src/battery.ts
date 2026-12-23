@@ -7,12 +7,15 @@
  *  - `Temporal.Instant.from` parses an offset-bearing ISO string but throws
  *    on an offset-less one; Luxon's `fromISO` never requires an offset —
  *    this is the documented gap #2 for Instant.
- *  - `Temporal.ZonedDateTime.from` throws unless the string already carries
- *    a *bracketed* IANA zone (an offset alone is not enough) — since this
- *    adapter's `setZone` rewrite never embeds one, every realistic seed for
- *    that shape throws on the new side, DST or not; Luxon's `setZone` never
- *    throws. This is the documented gap #2 for ZonedDateTime, and it's
- *    broader than "offset-less strings only".
+ *  - FIXED (Milestone 11): `.setZone` used to rewrite through
+ *    `Temporal.ZonedDateTime.from`, which throws unless the string already
+ *    carries a *bracketed* IANA zone (an offset alone is not enough) — every
+ *    realistic seed threw on the new side, DST or not. Now rewrites through
+ *    `Temporal.Instant.from(...).toZonedDateTimeISO(...)` instead, which
+ *    only needs an offset: the offset-bearing seed below now agrees with
+ *    Luxon. Offset-less seeds (including both DST wall-clock cases) still
+ *    throw — Luxon's `setZone` on an offset-less string implicitly assumes
+ *    the system timezone, which this tool deliberately never guesses at.
  *  - `Temporal.PlainDate.from` throws on a calendar-invalid date (e.g. Feb
  *    29 in a non-leap year); Luxon's `fromISO` instead returns a
  *    non-throwing value with `isValid: false`. Not previously documented —

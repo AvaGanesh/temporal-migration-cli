@@ -9,9 +9,12 @@
  *    `.diff(...)` truncation-toward-zero, and `.add`/`.subtract` unit
  *    normalization all agree with real dayjs across every seed below —
  *    kept as regression anchors, not hand-checked claims.
- *  - `.tz(zone)` inherits the already-documented `Temporal.ZonedDateTime.from`
- *    bracketed-zone gap (adapter-luxon's `.setZone` has the same one) —
- *    not a new gap, confirmed to reproduce identically here.
+ *  - FIXED (Milestone 11): `.tz(zone)` used to inherit the
+ *    `Temporal.ZonedDateTime.from` bracketed-zone gap (adapter-luxon's
+ *    `.setZone` had the same one). Now rewrites through
+ *    `Temporal.Instant.from(...).toZonedDateTimeISO(...)` instead, which
+ *    only needs an offset — the offset-bearing seed below now agrees with
+ *    real dayjs.
  */
 import dayjs from 'dayjs';
 import dayjsTimezone from 'dayjs/plugin/timezone.js';
