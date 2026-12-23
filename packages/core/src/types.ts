@@ -88,12 +88,38 @@ export interface CallChainLink {
   args: string[];
 }
 
+/**
+ * How a parsed call chain's own result is syntactically consumed, computed
+ * purely from the AST (no behavior/dataflow analysis) — relevant only to a
+ * `mutatesInPlace` adapter (Moment), where discarding or re-aliasing a
+ * mutating call's result is a real correctness risk Temporal's immutable
+ * API can't reproduce by accident. Optional because every chain predating
+ * this (Luxon, Day.js — both `mutatesInPlace: false`) never needed it; a
+ * missing value must be treated as the safe default, 'other'.
+ *
+ *  - 'discarded': the chain is a bare `ExpressionStatement`
+ *    (e.g. `a.add(1, 'day');`) — its result is thrown away entirely.
+ *  - 'reassigned-same-name': the chain is the right-hand side of
+ *    `x = x.method(...)`, where `x` is also the chain's own root — Moment's
+ *    own idiom for "I know this mutates." Maps cleanly onto Temporal's
+ *    immutable style.
+ *  - 'other': assigned to a different variable, returned, passed as an
+ *    argument, or chained further. The original receiver could still be
+ *    read elsewhere expecting the mutation's effect — a real aliasing
+ *    question that would need actual dataflow analysis to resolve, which
+ *    this project has deliberately never built (the Coherence checker is
+ *    documented as heuristic, not real dataflow, for the same reason).
+ */
+export type ResultUsage = 'discarded' | 'reassigned-same-name' | 'other';
+
 /** A library-agnostic, ts-morph-free view of a UsageSite's call chain. */
 export interface ParsedCallChain {
   usageSiteId: string;
   /** Text of the chain's root expression, e.g. 'DateTime', 'Interval', or a variable name. */
   rootText: string;
   links: CallChainLink[];
+  /** See `ResultUsage`. Absent means 'other' (the safe default) — treat it that way, never as 'discarded' or 'reassigned-same-name'. */
+  resultUsage?: ResultUsage;
 }
 
 export interface LibraryAdapter {

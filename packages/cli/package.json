@@ -13,6 +13,7 @@
   "dependencies": {
     "@temporal-migrate/adapter-dayjs": "workspace:*",
     "@temporal-migrate/adapter-luxon": "workspace:*",
+    "@temporal-migrate/adapter-moment": "workspace:*",
     "@temporal-migrate/core": "workspace:*",
     "commander": "^12.1.0"
   },

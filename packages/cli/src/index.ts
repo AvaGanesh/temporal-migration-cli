@@ -17,10 +17,12 @@ import {
 } from '@temporal-migrate/core';
 import { dayjsAdapter } from '@temporal-migrate/adapter-dayjs';
 import { luxonAdapter } from '@temporal-migrate/adapter-luxon';
+import { momentAdapter } from '@temporal-migrate/adapter-moment';
 
 const ADAPTERS: Record<string, LibraryAdapter> = {
   luxon: luxonAdapter,
   dayjs: dayjsAdapter,
+  moment: momentAdapter,
 };
 
 function resolveAdapter(library: string): LibraryAdapter {
