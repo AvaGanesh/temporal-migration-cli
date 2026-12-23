@@ -9,12 +9,28 @@ import {
   scanProject,
   summarizeUsageSites,
   type CoherenceWarning,
+  type LibraryAdapter,
   type RewriteResult,
   type ScanSummary,
   type UsageSite,
   type ValidationMismatch,
 } from '@temporal-migrate/core';
+import { dayjsAdapter } from '@temporal-migrate/adapter-dayjs';
 import { luxonAdapter } from '@temporal-migrate/adapter-luxon';
+
+const ADAPTERS: Record<string, LibraryAdapter> = {
+  luxon: luxonAdapter,
+  dayjs: dayjsAdapter,
+};
+
+function resolveAdapter(library: string): LibraryAdapter {
+  const adapter = ADAPTERS[library];
+  if (!adapter) {
+    console.error(`Unknown --library "${library}". Supported: ${Object.keys(ADAPTERS).join(', ')}`);
+    process.exit(1);
+  }
+  return adapter;
+}
 
 const program = new Command();
 
@@ -44,21 +60,24 @@ program
 program
   .command('plan')
   .description(
-    'Scan, classify, and propose Temporal rewrites as diffs (dry-run, Luxon only; nothing is written to disk)',
+    `Scan, classify, and propose Temporal rewrites as diffs for one source library at a ` +
+      `time (dry-run; nothing is written to disk). Supported --library values: ${Object.keys(ADAPTERS).join(', ')}`,
   )
   .argument('[path]', 'path to scan', '.')
+  .option('--library <name>', 'source library to target', 'luxon')
   .option(
     '--json <file>',
     'write the full plan (diffs + manual-review reasons) as JSON to this file',
   )
-  .action((targetPath: string, opts: { json?: string }) => {
+  .action((targetPath: string, opts: { json?: string; library: string }) => {
+    const adapter = resolveAdapter(opts.library);
     const usageSites = scanProject({ rootDir: targetPath });
     const classifications = classifyUsageSites(usageSites);
     const result = runRewriter({
       rootDir: targetPath,
       sites: usageSites,
       classifications,
-      adapter: luxonAdapter,
+      adapter,
     });
     const coherenceWarnings = checkCoherence(usageSites, result);
 
@@ -85,27 +104,30 @@ program
 program
   .command('validate')
   .description(
-    'Run the Milestone 4 validation harness: coherence check on a plan, plus the luxon ' +
-      "adapter's execution-based edge-case battery (DST, leap years, boundaries)",
+    `Run the Milestone 4 validation harness for one source library: coherence check on a ` +
+      `plan, plus that adapter's execution-based edge-case battery (DST, leap years, ` +
+      `boundaries). Supported --library values: ${Object.keys(ADAPTERS).join(', ')}`,
   )
   .argument('[path]', 'path to scan', '.')
+  .option('--library <name>', 'source library to target', 'luxon')
   .option('--json <file>', 'write the coherence warnings + battery findings as JSON to this file')
-  .action((targetPath: string, opts: { json?: string }) => {
+  .action((targetPath: string, opts: { json?: string; library: string }) => {
+    const adapter = resolveAdapter(opts.library);
     const usageSites = scanProject({ rootDir: targetPath });
     const classifications = classifyUsageSites(usageSites);
     const result = runRewriter({
       rootDir: targetPath,
       sites: usageSites,
       classifications,
-      adapter: luxonAdapter,
+      adapter,
     });
     const coherenceWarnings = checkCoherence(usageSites, result);
-    const batteryFindings = runValidationBattery(luxonAdapter);
+    const batteryFindings = runValidationBattery(adapter);
 
     console.log(`Coherence warnings for ${targetPath}:`);
     printCoherenceWarnings(usageSites, coherenceWarnings);
 
-    console.log('\nAdapter mapping health (luxon) — independent of the scanned path:');
+    console.log(`\nAdapter mapping health (${opts.library}) — independent of the scanned path:`);
     printBatteryFindings(batteryFindings);
 
     if (opts.json) {

@@ -8,6 +8,14 @@
  * Safety behaviors (per the plan):
  *  - AMBIGUOUS/low-confidence classifications never reach the adapter; they
  *    become manual-review flags directly, before any AST work happens.
+ *  - A site whose library doesn't match the given adapter's libraryName is
+ *    silently excluded (not even a manual-review flag) — it isn't this run's
+ *    concern at all. This only became reachable once a second library
+ *    (Day.js, Milestone 6) existed to scan alongside Luxon: scanProject
+ *    returns every matched library's sites together, but each run targets
+ *    exactly one adapter, so e.g. a dayjs site must never be fed into
+ *    luxonAdapter.mapUsageSite (its chain shapes don't mean what the Luxon
+ *    adapter assumes) or vice versa.
  *  - A file with zero applied rewrites gets no FileDiff entry at all.
  *  - Replacements within one file are applied right-to-left (by range start,
  *    descending), so earlier positions in the same file stay valid as later
@@ -123,6 +131,8 @@ export function runRewriter(options: RunRewriterOptions): RewriteResult {
   const rulesByFile = new Map<string, Array<{ site: UsageSite; rule: RewriteRule }>>();
 
   for (const site of sites) {
+    if (site.library !== adapter.libraryName) continue;
+
     const classification = classificationById.get(site.id);
     if (!classification || classification.guess === 'AMBIGUOUS') {
       manualReviewFlags.push({

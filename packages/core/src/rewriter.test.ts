@@ -184,4 +184,47 @@ describe('runRewriter (mechanics, via a fake adapter)', () => {
       },
     );
   });
+
+  it("never feeds a different library's sites into this adapter, even if scanned alongside it", () => {
+    withTempDir(
+      {
+        'mixed.ts': [
+          "import { DateTime } from 'luxon';",
+          "import dayjs from 'dayjs';",
+          '',
+          'export function luxonSite(): number {',
+          '  const a = DateTime.now();',
+          '  return 1;',
+          '}',
+          '',
+          'export function dayjsSite(): number {',
+          '  const b = dayjs();',
+          '  return 2;',
+          '}',
+          '',
+        ].join('\n'),
+      },
+      (dir) => {
+        const sites = scanProject({ rootDir: dir });
+        expect(sites.map((s) => s.library).sort()).toEqual(['dayjs', 'luxon']);
+
+        const classifications: Classification[] = sites.map((s) => ({
+          usageSiteId: s.id,
+          guess: 'Instant',
+          confidence: 'high',
+          reason: 'test',
+        }));
+
+        const result = runRewriter({ rootDir: dir, sites, classifications, adapter: fakeAdapter });
+
+        // Only the luxon site is this adapter's concern: rewritten. The dayjs
+        // site is excluded entirely — not rewritten, and not manual-review either.
+        expect(result.manualReviewFlags).toHaveLength(0);
+        expect(result.fileDiffs).toHaveLength(1);
+        expect(result.fileDiffs[0].rewrittenSiteIds).toHaveLength(1);
+        expect(result.fileDiffs[0].diff).toContain('FAKE_NOW()');
+        expect(result.fileDiffs[0].diff).not.toMatch(/^\+.*dayjs\(\)/m);
+      },
+    );
+  });
 });
