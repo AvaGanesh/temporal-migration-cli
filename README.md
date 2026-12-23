@@ -198,8 +198,38 @@ pnpm format          # prettier --write .
 pnpm format:check    # prettier --check . (what CI runs)
 ```
 
-CI (`.github/workflows/ci.yml`) runs `install → format:check → lint → build → test` on every
-push and PR to `main`.
+CI (`.github/workflows/ci.yml`) runs `install → format:check → lint → build → test → bundle
+the CLI → smoke-test the bundle standalone` on every push and PR to `main`.
+
+## Publishing
+
+Only `packages/cli` is ever published, as the unscoped npm package **`temporal-migrate`**.
+`packages/core` and all four `packages/adapter-*` packages are internal (`"private": true`) —
+they're never published on their own; the only way code can be published from this monorepo is
+bundled into the `temporal-migrate` CLI artifact.
+
+That's a deliberate choice, not the only valid one: these 5 packages are already structured as
+independently-importable libraries (each with its own `exports`), so publishing them separately
+under an `@temporal-migrate/*` npm scope was a real option. It would need claiming that scope on
+npm and keeping 6 package versions in sync on every release; bundling avoids both, at the cost
+of the adapters not being independently reusable outside this CLI.
+
+`npm install -g temporal-migrate`/`npx temporal-migrate` must work with **zero** dependency on
+the internal workspace packages — a consumer installing from npm has no `node_modules` symlinks
+back into this repo. `packages/cli/scripts/bundle.mjs` (esbuild) inlines `core` and all four
+adapters into one `dist/index.js`; every third-party runtime dependency (`commander`,
+`ts-morph`, `diff`, `temporal-polyfill`, `luxon`, `dayjs`, `moment`, `date-fns`) stays external
+and installs normally via `temporal-migrate`'s own `dependencies`. The root `LICENSE` and a
+separate, npm-facing `packages/cli/README.md` (not the full monorepo architecture doc you're
+reading now) are copied/kept in `packages/cli/` so they ship in the published tarball.
+
+```bash
+pnpm --filter temporal-migrate run bundle   # rebuilds every package, then bundles the CLI
+node packages/cli/dist/index.js --help      # sanity-check the standalone artifact
+cd packages/cli
+npm login                                   # one-time, interactive
+npm publish                                 # prepublishOnly re-runs the bundle automatically
+```
 
 ## Non-goals (v1)
 
