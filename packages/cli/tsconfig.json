@@ -9,6 +9,7 @@
     { "path": "../core" },
     { "path": "../adapter-luxon" },
     { "path": "../adapter-dayjs" },
-    { "path": "../adapter-moment" }
+    { "path": "../adapter-moment" },
+    { "path": "../adapter-date-fns" }
   ]
 }

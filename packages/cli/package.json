@@ -12,6 +12,7 @@
     "test:coverage": "vitest run --coverage --passWithNoTests"
   },
   "dependencies": {
+    "@temporal-migrate/adapter-date-fns": "workspace:*",
     "@temporal-migrate/adapter-dayjs": "workspace:*",
     "@temporal-migrate/adapter-luxon": "workspace:*",
     "@temporal-migrate/adapter-moment": "workspace:*",
