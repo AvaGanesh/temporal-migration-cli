@@ -10,9 +10,9 @@ just this package (~18MB) via `git sparse-checkout`, instead of the full ~1GB mo
 ./reproduce.sh
 ```
 
-## Results
+## Results (after Milestone 15)
 
-Run against the real published `temporal-migrate@0.1.0` package, 2026-12-23:
+Run against `temporal-migrate` with the Milestone 15 adapter expansions, 2026-12-23:
 
 ```
 Total usage sites: 84
@@ -20,33 +20,49 @@ By library: luxon  84
 ```
 
 ```
-Rewritten: 2 usage site(s) across 2 file(s)
-Needs manual review: 82 usage site(s)
+Rewritten: 7 usage site(s) across 2 file(s)
+Needs manual review: 77 usage site(s)
 ```
 
 Coherence warnings: 0. Wall-clock time for the full `plan`: ~1.7s.
 
-## Why the rewrite rate is this low — and what it actually found
+**This went from 2 to 7 rewritten** after Milestone 15 added `fromJSDate`/`fromMillis`/
+`fromHTTP`/`fromRFC2822`/`fromSQL`/`local` constructor mappings — n8n's expression engine calls
+several of them directly (`fromJSDate`, a bare `DateTime.now()` reached through `.local()`
+aliasing, and more), all independently confirmed against real Luxon via new differential-battery
+cases before shipping.
 
-Only 2 of 84 sites rewrite, and the reason is genuinely useful: n8n's expression engine uses
-far more of Luxon's API surface than this adapter currently maps. A representative sample:
+## Why most sites still don't rewrite
+
+A representative sample of what's still manual review, and why:
 
 - `DateTime.isDateTime(value)` → _"no calendar/time-field access, no duration or timezone
   signal, and no timestamp-like comparison detected from usage alone"_ — a type-guard call,
   used repeatedly; correctly AMBIGUOUS, since it reveals nothing about what Temporal type the
   checked value should become.
-- `DateTime.fromJSDate(value, { zone: this.timezone })` → _".toISO(...) has no exact Temporal
-  equivalent"_ (the chain's trailing method) — but more fundamentally, `fromJSDate` itself isn't
-  in this adapter's constructor table at all.
-- `DateTime.fromHTTP(dateString, { zone: defaultZone, setZone: true })`,
-  `DateTime.fromRFC2822(...)`, `DateTime.fromSQL(...)`, `DateTime.fromMillis(...)`,
-  `DateTime.local(2023, 1, 16, { zone: defaultTimezone })` → every one of these: _"has no seed
-  mapping yet"_.
+- `DateTime.fromHTTP(dateString, { zone: defaultZone, setZone: true })` → now correctly mapped
+  through the new `fromHTTP` constructor — **but this specific call is actually one layer
+  earlier than it looks**: see the bug below.
 
-**This is the real, concrete finding from this example**: `packages/adapter-luxon/src/index.ts`
-only recognizes `DateTime.fromISO(...)` and `DateTime.now()` as constructor calls — real code
-exercises at least five more of Luxon's constructors (`fromJSDate`, `fromHTTP`, `fromRFC2822`,
-`fromSQL`, `fromMillis`, `local`) that this project's hand-written fixtures never happened to
-need. None of it is silently wrong (every one correctly falls through to manual review), but
-it's a genuine gap a fixture-only test suite could never have surfaced — a solid candidate for
-a future milestone.
+### A second real bug this re-run surfaced (pre-existing, not introduced by Milestone 15)
+
+One rewritten line is **wrong**:
+
+```diff
+-	const isoDate = DateTime.fromISO(dateString, { zone: defaultZone, setZone: true });
++	const isoDate = Temporal.ZonedDateTime.from(dateString, { zone: defaultZone, setZone: true });
+```
+
+Luxon's `fromISO(str, opts)` accepts its **own** second-argument options object
+(`{ zone, setZone, locale, ... }`) — a shape this adapter has never handled; it only special-cases
+a _chained_ `.setZone(...)` _method call_ (Milestone 11), not an inline options object passed
+directly to `fromISO` itself. The existing `fromISO` dispatch blindly joins every argument
+(`firstLink.args.join(', ')`) into the Temporal constructor call, so the whole options object
+gets forwarded verbatim to `Temporal.ZonedDateTime.from`, whose second parameter means something
+completely different (overflow behavior, not a zone to attach). Confirmed **pre-existing** —
+reproduced identically with Milestone 15's own changes reverted, so it predates this session's
+work and was already present in the published `0.1.0` package.
+
+Not fixed in this pass — flagged here rather than silently shipped, pending a decision on
+scope (same `fromISO(str, { zone, setZone })` risk likely also affects a `.setZone()`-less,
+offset-less seed the same way Milestone 11 already fixed for the chained form).

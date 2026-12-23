@@ -71,6 +71,25 @@ either produces a `ManualReviewFlag` or is caught by the Validation harness.
   `ts-morph` then correctly rejected as a syntax error. Fixed in all four adapters via an
   `Object.hasOwn`-guarded lookup helper; regression tests cover `.valueOf()`/`.toString()`/
   `.constructor()`/`.hasOwnProperty()` in every adapter's `index.test.ts`.
+- **Milestone 15 — expanded adapter mappings found missing by `examples/`.** Luxon's adapter now
+  maps `DateTime.fromJSDate`/`fromMillis`/`fromHTTP`/`fromRFC2822` (confirmed instant-preserving —
+  an explicit `{ zone }` only changes display, routed through
+  `Temporal.Instant.fromEpochMilliseconds(...).toZonedDateTimeISO(...)`) and `DateTime.fromSQL`
+  (confirmed **wall-clock-reinterpreting** instead — a `{ zone }` changes the resulting instant,
+  routed through `Temporal.PlainDateTime.from(...).toZonedDateTime(...)`), plus `DateTime.local()`
+  as an alias for `.now()`. Day.js's adapter now maps `.startOf('day'|'month'|'year')` (same
+  `.with({...})` pattern already validated for Moment) and recognizes `dayjs.tz(date, zone)` (the
+  timezone plugin's _static_ two-argument form — confirmed to have **different**,
+  wall-clock-reinterpreting semantics from the chained `dayjs(date).tz(zone)` form, and only
+  mapped for an offset-less string literal, since `Temporal.PlainDateTime.from` throws on a bare
+  `Z` suffix and a non-literal argument can't be statically confirmed safe). All of it covered by
+  new differential-battery cases against real Luxon/Day.js, not just unit tests.
+  Concretely verified against `examples/luxon-n8n`: rewrites went from 2 to 7 of 84 real sites.
+  `examples/dayjs-zenith-admin` saw no visible change despite the fix being independently
+  verified correct — nearly every real `.startOf(...)`/`dayjs.tz(...)` call in that specific repo
+  is still classified `AMBIGUOUS` before the adapter is ever consulted, or uses a non-literal
+  `dayjs.tz` argument this tool can't safely confirm — concrete, repo-specific evidence that the
+  Classifier, not the adapters, is this tool's real ceiling on rewrite rate (see below).
 
 ### Architectural, by design (not bugs — no fix planned)
 
@@ -117,7 +136,11 @@ every item below:
 - **Day.js** — `quarter`/`quarters`/`Q` duration units (Temporal's `Duration` has no quarter
   unit). Bare `.utc()` (no mapping attempted — unlike `.tz(zone)`, it would need to pick between
   an `Instant`- or `ZonedDateTime`-shaped result depending on the classifier's guess).
-  `.toISOString()`/`.toJSON()`/`.toString()`/`.toDate()`/`.calendar(...)`.
+  `.toISOString()`/`.toJSON()`/`.toString()`/`.toDate()`/`.calendar(...)`. `.startOf`/`.endOf` at
+  `'hour'`/`'minute'`/`'second'` granularity (only `'day'`/`'month'`/`'year'` are mapped, matching
+  Moment's exact scope) — a real gap `examples/dayjs-zenith-admin` surfaced, not yet implemented.
+  `dayjs.tz(date, format, zone)` (the three-argument static form with an explicit parse format)
+  isn't recognized at all — only the two-argument static form is.
 - **Moment** — `.local()` (system timezone, never guessed — see above). `.endOf(...)` (computing
   the exact last instant of a period — month length, leap years, the `.999` ms boundary — is a
   harder, separately-riskier problem than this adapter's mutation-safety scope, not validated
@@ -130,11 +153,13 @@ every item below:
 
 Gaps found specifically by running the real published package against real open-source
 repositories (`examples/`, not the fixture corpus) — see `examples/README.md` for the full
-writeup: **Luxon**'s adapter only maps `DateTime.fromISO`/`DateTime.now` as constructors; real
-code also calls `fromJSDate`, `fromHTTP`, `fromRFC2822`, `fromSQL`, `fromMillis`, and `local`,
-none of which are mapped yet. **Day.js**'s adapter has no `.startOf(...)`/`.endOf(...)` mapping
-at all (Moment's and date-fns's both have one). `dayjs.tz(date, zone)` (the timezone plugin's
-_static_ two-argument form) isn't recognized — only the chained instance form `dayjs(date).tz(zone)` is.
+writeup, including what Milestone 15 fixed from this same list: **Day.js**'s adapter still has
+no `.startOf`/`.endOf` mapping at `'hour'`/`'minute'`/`'second'` granularity, and doesn't
+recognize `dayjs.tz(date, format, zone)` (the three-argument static form with an explicit parse
+format). **date-fns** and **Moment** both share a cross-library gap: a bare `.diff(...)`
+classified `Duration` with no paired origin to anchor to (e.g. `moment(x).diff(Date.now())`) has
+no Temporal constructor to rewrite against — confirmed in both `examples/moment-rocketchat` and
+`examples/dayjs-zenith-admin`.
 
 ## Packages
 

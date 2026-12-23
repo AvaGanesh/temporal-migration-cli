@@ -39,10 +39,9 @@ lookup helper, with regression tests added to every adapter's `index.test.ts` co
 example after the fix: no crash, and the `.valueOf()` site now correctly falls through to manual
 review instead of producing broken code.
 
-## Results (after the fix)
+## Results (after the Milestone 14 crash fix)
 
-Run against the real published `temporal-migrate@0.1.0` package plus the Milestone 14 fix,
-2026-12-23:
+Run against `temporal-migrate` with the Milestone 14 fix, 2026-12-23:
 
 ```
 Total usage sites: 549
@@ -57,19 +56,35 @@ Needs manual review: 499 usage site(s)
 Coherence warnings: 7. Wall-clock time for the full `plan`: ~45s (549 real sites, by far the
 largest corpus of the three examples — still a one-shot planning run, not a hot path).
 
-A representative sample of manual-review reasons, beyond the `.valueOf()` crash itself:
+## Milestone 15 fixed two gaps this repo surfaced — with no visible change in the numbers
 
-- `dayjs.tz(sixDaysAgoDate, APP_TIME_ZONE)` → _"dayjs referenced with no constructor call"_ —
-  the timezone plugin's _static_ two-argument form (`dayjs.tz(date, zone)`), which this adapter
-  doesn't recognize; only the chained instance form `dayjs(date).tz(zone)` is mapped.
-- `dayjs().tz(APP_TIME_ZONE).startOf('day').toDate()` → _".startOf(...) has no dayjs -> Temporal
-  mapping yet"_ — Day.js's adapter has no `.startOf`/`.endOf` mapping at all (Moment's and
-  date-fns's adapters both have one; this is a real, standalone gap in Day.js's).
-  `dayjs().tz(APP_TIME_ZONE).format(DATE_FORMAT)` → _"unsupported .format(...) token 'A'"_ (the
+Milestone 15 added `.startOf('day'|'month'|'year')` and recognized `dayjs.tz(date, zone)` (the
+static two-argument form), both confirmed against real Day.js via new differential-battery
+cases. Re-running this exact example afterward: **still 50/549, unchanged.** That's not a sign
+the fix didn't work — it's a sign of exactly _where_ this repo's remaining gap actually lives:
+
+- Nearly every real `.startOf(...)` call here (`dayjs().startOf('day')`, `dayjs().startOf('hour')`,
+  `nowLocal.startOf('day').subtract(...)`, 48 occurrences total) is flagged **`AMBIGUOUS` by the
+  Classifier** before the now-fixed adapter mapping is ever consulted — `"no calendar/time-field
+access, no duration or timezone signal, and no timestamp-like comparison detected from usage
+alone"`. The adapter fix is real and verified; it simply never gets a turn here.
+- Nearly every real `dayjs.tz(...)` call here passes a **variable**, not a literal
+  (`dayjs.tz(sixDaysAgoDate, APP_TIME_ZONE)`, `dayjs.tz(value, DATE_FORMAT, APP_TIME_ZONE)`) —
+  exactly the one case this tool deliberately won't guess at (confirmed:
+  `dayjs.tz(date, zone)` reinterprets `date`'s wall-clock fields as local time in `zone`,
+  discarding any offset/`Z` of its own — a variable's contents can't be inspected to confirm
+  that's safe). Several real calls also use the **three-argument** form
+  (`dayjs.tz(date, format, zone)`, an explicit parse format) — not yet recognized at all.
+
+A representative sample of what's still manual review:
+
+- `dayjs().tz(APP_TIME_ZONE).format(DATE_FORMAT)` → _"unsupported .format(...) token 'A'"_ (the
   AM/PM marker — not in the safelisted numeric token set).
 - `dayjs(trendEnd).diff(trendStart, 'hour', true)` → _"no Temporal .from constructor mapped for
   Duration"_ — same root cause as the Rocket.Chat example: `.diff(...)` classified `Duration`
   directly has no Temporal constructor to anchor to.
 
 See the root `examples/README.md` for the full list of gaps this exercise surfaced across all
-three libraries.
+three libraries, and `examples/luxon-n8n/README.md` for where Milestone 15's fixes _did_ move
+the rewrite count (n8n calls the newly-mapped Luxon constructors directly, unconditionally — no
+Classifier gate in the way).

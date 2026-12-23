@@ -16,12 +16,12 @@ pulling an entire multi-hundred-MB monorepo) and re-runs the real published CLI 
 | ------- | --------------------------------------------------------------------------------------------------------- | ---------------------- | -------------------- | ------------- |
 | Moment  | [RocketChat/Rocket.Chat](https://github.com/RocketChat/Rocket.Chat), `apps/meteor/server`                 | 87                     | 10 (across 2 files)  | 77            |
 | Day.js  | [iwangbowen/zenith-admin](https://github.com/iwangbowen/zenith-admin), `packages/{web,server,shared}/src` | 549                    | 50 (across 26 files) | 499           |
-| Luxon   | [n8n-io/n8n](https://github.com/n8n-io/n8n), `packages/workflow`                                          | 84                     | 2 (across 2 files)   | 82            |
+| Luxon   | [n8n-io/n8n](https://github.com/n8n-io/n8n), `packages/workflow`                                          | 84                     | 7 (across 2 files)   | 77            |
 
 Each example's own `README.md` has the full breakdown: timing, representative manual-review
 reasons, and (for Day.js) the real bug this exercise found and fixed.
 
-## Headline finding: a real crash, found and fixed
+## Finding #1: a real crash, found and fixed (Milestone 14)
 
 Running the real published package against zenith-admin's 549 Day.js usage sites crashed —
 not a missed mapping, but a genuine correctness bug in this project's own code. Real source
@@ -33,23 +33,51 @@ spliced directly into the rewritten output, producing invalid syntax ts-morph th
 
 Fixed in all four adapters via an `Object.hasOwn`-guarded lookup helper, with regression tests
 covering `.valueOf()`/`.toString()`/`.constructor()`/`.hasOwnProperty()` in every adapter. See
-`dayjs-zenith-admin/README.md` for the full story, and each adapter's `index.test.ts` for the
-regression coverage.
+`dayjs-zenith-admin/README.md` for the full story.
 
-## Other gaps this surfaced (not yet fixed, honestly documented)
+## Finding #2: real constructor/method coverage gaps, fixed where safe (Milestone 15)
 
-Real code exercises constructor and call shapes no hand-written fixture ever happened to need:
+The first pass of these examples also surfaced genuine adapter-mapping gaps — real API surface
+no hand-written fixture ever happened to exercise. Fixed, each confirmed against real
+Luxon/Day.js via a new differential-battery case before shipping, not assumed:
 
-- **Luxon's adapter only maps `DateTime.fromISO`/`DateTime.now`.** n8n's workflow engine also
-  calls `DateTime.fromJSDate`, `DateTime.fromHTTP`, `DateTime.fromRFC2822`, `DateTime.fromSQL`,
-  `DateTime.fromMillis`, and `DateTime.local(...)` — all real, all currently falling through to
-  manual review as "no seed mapping yet," not a bare rename problem but simply not implemented.
-- **Day.js's adapter has no `.startOf(...)`/`.endOf(...)` mapping at all** (Moment's and
-  date-fns's adapters have one; Day.js's never did) — falls through to the generic "no mapping
-  yet" message.
-- **`dayjs.tz(date, zone)`** (the timezone plugin's _static_ two-argument form) isn't recognized
-  — only the chained instance form `dayjs(date).tz(zone)` is. Flagged as "referenced with no
-  constructor call" rather than mapped.
+- **Luxon's adapter now maps `fromJSDate`, `fromMillis`, `fromHTTP`, and `fromRFC2822`**
+  (confirmed **instant-preserving** — an explicit `{ zone }` only changes how the same instant
+  displays) **and `fromSQL`** (confirmed **wall-clock-reinterpreting** instead — a `{ zone }`
+  changes the resulting instant), plus `DateTime.local()` as an alias for `.now()`.
+- **Day.js's adapter now maps `.startOf('day'|'month'|'year')`**, the same `.with({...})`
+  pattern already validated for Moment.
+- **`dayjs.tz(date, zone)`** (the timezone plugin's _static_ two-argument form) is now
+  recognized as its own shape — confirmed to have **different**, wall-clock-reinterpreting
+  semantics from the chained `dayjs(date).tz(zone)` form, and only mapped when `date` is an
+  offset-less string literal (the one case this tool can statically confirm is safe;
+  `Temporal.PlainDateTime.from` throws on a bare `Z` suffix, and a variable's contents can't be
+  inspected).
+
+**Concrete, honest result of re-running these examples after the fix:**
+
+- `examples/luxon-n8n`: rewrites went from **2 to 7** of 84 real sites (n8n's workflow engine
+  calls several of the newly-mapped Luxon constructors directly).
+- `examples/dayjs-zenith-admin`: **no visible change** (still 50/549), despite every new mapping
+  being independently verified correct. Nearly every real `.startOf(...)` call in that repo is
+  flagged `AMBIGUOUS` by the Classifier before the adapter is ever consulted, and nearly every
+  real `dayjs.tz(...)` call passes a variable, not a literal, for its date argument — exactly the
+  one case this tool deliberately won't guess at.
+
+That asymmetry is itself the most useful finding here: **the Classifier, not the adapters, is
+this tool's real ceiling on rewrite rate.** Expanding adapter mappings is low-risk and worth
+doing (n8n proves it), but it only helps sites that already reach a confident classification —
+most of zenith-admin's never do.
+
+## Still-open gaps (not yet fixed, honestly documented)
+
+- **Day.js**: `.startOf`/`.endOf` at `'hour'`/`'minute'`/`'second'` granularity (only
+  `'day'`/`'month'`/`'year'` are mapped, matching Moment's exact scope) — real code in
+  zenith-admin uses `'hour'` granularity. `dayjs.tz(date, format, zone)` (the three-argument
+  static form with an explicit parse format) isn't recognized at all.
+- **Moment and date-fns** share a cross-library gap: a bare `.diff(...)` classified `Duration`
+  with no paired origin to anchor to (e.g. `moment(x).diff(Date.now())`) has no Temporal
+  constructor to rewrite against — seen in both `moment-rocketchat` and `dayjs-zenith-admin`.
 
 None of these are silently wrong — they all correctly fall through to manual review — but
 they're real, concrete next milestones a hand-written fixture would never have surfaced.

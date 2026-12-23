@@ -29,6 +29,29 @@
  *    timezone, which this tool deliberately never guesses at (same reasoning
  *    as Moment's `.local()`, left unmapped for the same reason). See
  *    battery.ts's `fromISO-setZone-zonedDateTime` case.
+ *  - Milestone 15: `DateTime.fromJSDate`/`fromMillis`/`fromHTTP`/`fromRFC2822` are all
+ *    **instant-preserving** (confirmed by direct probing against real luxon +
+ *    temporal-polyfill): an explicit `{ zone }` option only changes how the
+ *    same instant is *displayed*, so they route through
+ *    `Temporal.Instant.fromEpochMilliseconds(...).toZonedDateTimeISO(zone)`
+ *    — the same pattern Milestone 11 established for `fromISO(...).setZone(...)`.
+ *    `fromHTTP`/`fromRFC2822` have no Temporal-native parser for their formats,
+ *    so the epoch milliseconds come from `new Date(s).getTime()` — reliable
+ *    for both formats on Node/V8 (confirmed), though relying on `Date`'s
+ *    legacy string parsing is an engine-dependent assumption future adapters
+ *    should keep probing if this tool ever targets non-Node runtimes.
+ *    `fromSQL`, by contrast, is **wall-clock-reinterpreting** like Luxon's own
+ *    `setZone`/Moment's/Day.js's offset-less-string behavior (confirmed: a
+ *    `{ zone }` option changes the resulting instant, not just its display) —
+ *    it routes through `Temporal.PlainDateTime.from(s)` (confirmed: Temporal's
+ *    parser accepts the SQL space separator directly, no `'T'` substitution
+ *    needed) and `.toZonedDateTime(zone)` rather than `toZonedDateTimeISO`.
+ *    Every one of these needs an *explicit* `{ zone }` option to produce a
+ *    `ZonedDateTime` — with none given, that's the same unscoped "guess the
+ *    system timezone" risk as `fromISO`/`.local()`, left as manual review.
+ *    `DateTime.local()` (zero args) is mapped exactly like `DateTime.now()` —
+ *    confirmed to be an alias for it; the positional-argument form
+ *    (`DateTime.local(year, month, day, ...)`) is not translated.
  */
 import type {
   CallChainLink,
@@ -107,6 +130,21 @@ const METHOD_MAP: Record<string, (args: string[]) => string> = {
 
 function stripQuotes(text: string): string {
   return text.replace(/^['"]|['"]$/g, '');
+}
+
+/**
+ * Pulls the `zone` property's value out of an options-object argument's raw
+ * source text, e.g. `{ zone: 'America/New_York' }` -> `'America/New_York'`.
+ * Text-based, not an AST walk (this adapter never touches ts-morph) — good
+ * enough for the simple object-literal shape every `fromJSDate`/`fromMillis`/
+ * `fromHTTP`/`fromRFC2822`/`fromSQL` call in practice uses; anything odder
+ * (a spread, a computed key) just won't match and falls through to manual
+ * review via the `undefined` return, never a wrong guess.
+ */
+function extractZoneOption(optsArgText: string | undefined): string | undefined {
+  if (!optsArgText) return undefined;
+  const match = /\bzone\s*:\s*([^,}]+)/.exec(optsArgText);
+  return match?.[1]?.trim();
 }
 
 /**
@@ -259,6 +297,129 @@ export const luxonAdapter: LibraryAdapter = {
         }
         const newRoot = `${ctor}(${firstLink.args.join(', ')})`;
         return buildRewrite(chain.usageSiteId, newRoot, rest, guess);
+      }
+      if (firstLink.method === 'local' && firstLink.args.length === 0) {
+        // Confirmed an exact alias for DateTime.now() — same NOW_CONSTRUCTOR dispatch.
+        const ctor = NOW_CONSTRUCTOR[guess];
+        if (!ctor) {
+          return manualReview(chain.usageSiteId, `no Temporal.Now constructor mapped for ${guess}`);
+        }
+        return buildRewrite(chain.usageSiteId, ctor, rest, guess);
+      }
+      if (firstLink.method === 'local') {
+        return manualReview(
+          chain.usageSiteId,
+          'DateTime.local(year, month, ...) with positional date/time arguments is not translated — needs manual review',
+        );
+      }
+      if (firstLink.method === 'fromJSDate' || firstLink.method === 'fromMillis') {
+        const [valueArg, optsArg] = firstLink.args;
+        if (valueArg === undefined) {
+          return manualReview(
+            chain.usageSiteId,
+            `DateTime.${firstLink.method}(...) needs an argument`,
+          );
+        }
+        const epochMsExpr = firstLink.method === 'fromJSDate' ? `${valueArg}.getTime()` : valueArg;
+        if (guess === 'Instant') {
+          return buildRewrite(
+            chain.usageSiteId,
+            `Temporal.Instant.fromEpochMilliseconds(${epochMsExpr})`,
+            rest,
+            guess,
+          );
+        }
+        if (guess === 'ZonedDateTime') {
+          const zone = extractZoneOption(optsArg);
+          if (!zone) {
+            return manualReview(
+              chain.usageSiteId,
+              `DateTime.${firstLink.method}(...) classified ZonedDateTime needs an explicit { zone: ... } option — this tool never guesses the system timezone`,
+            );
+          }
+          return buildRewrite(
+            chain.usageSiteId,
+            `Temporal.Instant.fromEpochMilliseconds(${epochMsExpr}).toZonedDateTimeISO(${zone})`,
+            rest,
+            guess,
+          );
+        }
+        return manualReview(
+          chain.usageSiteId,
+          `DateTime.${firstLink.method}(...) classified ${guess} has no mapping yet — only Instant/ZonedDateTime are supported`,
+        );
+      }
+      if (firstLink.method === 'fromHTTP' || firstLink.method === 'fromRFC2822') {
+        const [strArg, optsArg] = firstLink.args;
+        if (strArg === undefined) {
+          return manualReview(
+            chain.usageSiteId,
+            `DateTime.${firstLink.method}(...) needs an argument`,
+          );
+        }
+        // Temporal has no native parser for either format; new Date(...)'s
+        // legacy string parsing handles both reliably on Node/V8 (confirmed
+        // — see this file's header comment for the engine-dependence caveat).
+        const epochMsExpr = `new Date(${strArg}).getTime()`;
+        if (guess === 'Instant') {
+          return buildRewrite(
+            chain.usageSiteId,
+            `Temporal.Instant.fromEpochMilliseconds(${epochMsExpr})`,
+            rest,
+            guess,
+          );
+        }
+        if (guess === 'ZonedDateTime') {
+          const zone = extractZoneOption(optsArg);
+          if (!zone) {
+            return manualReview(
+              chain.usageSiteId,
+              `DateTime.${firstLink.method}(...) classified ZonedDateTime needs an explicit { zone: ... } option — this tool never guesses the system timezone`,
+            );
+          }
+          return buildRewrite(
+            chain.usageSiteId,
+            `Temporal.Instant.fromEpochMilliseconds(${epochMsExpr}).toZonedDateTimeISO(${zone})`,
+            rest,
+            guess,
+          );
+        }
+        return manualReview(
+          chain.usageSiteId,
+          `DateTime.${firstLink.method}(...) classified ${guess} has no mapping yet — only Instant/ZonedDateTime are supported`,
+        );
+      }
+      if (firstLink.method === 'fromSQL') {
+        const [strArg, optsArg] = firstLink.args;
+        if (strArg === undefined) {
+          return manualReview(chain.usageSiteId, 'DateTime.fromSQL(...) needs an argument');
+        }
+        // Wall-clock-reinterpreting, like fromISO/.setZone — NOT instant-preserving
+        // (confirmed: a { zone } option changes the resulting instant, not just its
+        // display). Temporal's parser accepts the SQL space separator directly.
+        if (guess === 'PlainDate' || guess === 'PlainDateTime') {
+          const ctor = FROM_CONSTRUCTOR[guess]!;
+          return buildRewrite(chain.usageSiteId, `${ctor}(${strArg})`, rest, guess);
+        }
+        if (guess === 'ZonedDateTime') {
+          const zone = extractZoneOption(optsArg);
+          if (!zone) {
+            return manualReview(
+              chain.usageSiteId,
+              'DateTime.fromSQL(...) classified ZonedDateTime needs an explicit { zone: ... } option — this tool never guesses the system timezone',
+            );
+          }
+          return buildRewrite(
+            chain.usageSiteId,
+            `Temporal.PlainDateTime.from(${strArg}).toZonedDateTime(${zone})`,
+            rest,
+            guess,
+          );
+        }
+        return manualReview(
+          chain.usageSiteId,
+          `DateTime.fromSQL(...) classified ${guess} has no mapping yet — only PlainDate/PlainDateTime/ZonedDateTime are supported`,
+        );
       }
       return manualReview(
         chain.usageSiteId,

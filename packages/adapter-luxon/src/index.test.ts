@@ -222,4 +222,111 @@ describe('luxonAdapter.mapUsageSite', () => {
       }
     },
   );
+
+  describe('Milestone 15: additional DateTime constructors', () => {
+    it('maps DateTime.local() (zero args) exactly like DateTime.now()', () => {
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'local', args: [] }]),
+          classification('Instant'),
+        ),
+      ).toMatchObject({ newText: 'Temporal.Now.instant()' });
+    });
+
+    it('flags DateTime.local(year, month, ...) (positional args) for manual review', () => {
+      const result = luxonAdapter.mapUsageSite(
+        chain('DateTime', [{ method: 'local', args: ['2023', '1', '16'] }]),
+        classification('PlainDate'),
+      );
+      expect(result.type).toBe('manual-review');
+    });
+
+    it('maps fromJSDate/fromMillis as instant-preserving: Instant needs no zone', () => {
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromJSDate', args: ['jsDate'] }]),
+          classification('Instant'),
+        ),
+      ).toMatchObject({ newText: 'Temporal.Instant.fromEpochMilliseconds(jsDate.getTime())' });
+
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromMillis', args: ['ms'] }]),
+          classification('Instant'),
+        ),
+      ).toMatchObject({ newText: 'Temporal.Instant.fromEpochMilliseconds(ms)' });
+    });
+
+    it('maps fromJSDate/fromMillis classified ZonedDateTime only with an explicit { zone } option', () => {
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [
+            { method: 'fromJSDate', args: ['jsDate', "{ zone: 'America/New_York' }"] },
+          ]),
+          classification('ZonedDateTime'),
+        ),
+      ).toMatchObject({
+        newText:
+          "Temporal.Instant.fromEpochMilliseconds(jsDate.getTime()).toZonedDateTimeISO('America/New_York')",
+      });
+
+      const noZone = luxonAdapter.mapUsageSite(
+        chain('DateTime', [{ method: 'fromMillis', args: ['ms'] }]),
+        classification('ZonedDateTime'),
+      );
+      expect(noZone.type).toBe('manual-review');
+    });
+
+    it('maps fromHTTP/fromRFC2822 via new Date(...).getTime() — instant-preserving, same as fromJSDate', () => {
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromHTTP', args: ['httpStr'] }]),
+          classification('Instant'),
+        ),
+      ).toMatchObject({
+        newText: 'Temporal.Instant.fromEpochMilliseconds(new Date(httpStr).getTime())',
+      });
+
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromRFC2822', args: ['rfcStr', "{ zone: 'utc' }"] }]),
+          classification('ZonedDateTime'),
+        ),
+      ).toMatchObject({
+        newText:
+          "Temporal.Instant.fromEpochMilliseconds(new Date(rfcStr).getTime()).toZonedDateTimeISO('utc')",
+      });
+    });
+
+    it('maps fromSQL as wall-clock-reinterpreting (toZonedDateTime, not toZonedDateTimeISO)', () => {
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromSQL', args: ['sqlStr'] }]),
+          classification('PlainDateTime'),
+        ),
+      ).toMatchObject({ newText: 'Temporal.PlainDateTime.from(sqlStr)' });
+
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromSQL', args: ['sqlDateStr'] }]),
+          classification('PlainDate'),
+        ),
+      ).toMatchObject({ newText: 'Temporal.PlainDate.from(sqlDateStr)' });
+
+      expect(
+        luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromSQL', args: ['sqlStr', "{ zone: 'utc' }"] }]),
+          classification('ZonedDateTime'),
+        ),
+      ).toMatchObject({
+        newText: "Temporal.PlainDateTime.from(sqlStr).toZonedDateTime('utc')",
+      });
+
+      const noZone = luxonAdapter.mapUsageSite(
+        chain('DateTime', [{ method: 'fromSQL', args: ['sqlStr'] }]),
+        classification('ZonedDateTime'),
+      );
+      expect(noZone.type).toBe('manual-review');
+    });
+  });
 });

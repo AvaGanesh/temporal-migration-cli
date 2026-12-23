@@ -52,6 +52,23 @@
  *    recognize, e.g. `quarter` — Temporal's Duration has no quarter unit)
  *    all fall through to the generic "no mapping yet" manual-review
  *    message rather than being guessed at.
+ *  - Milestone 15: `.startOf('day'|'month'|'year')` is now gated and translated
+ *    via `.with({...})` — confirmed to zero fields exactly like Moment's
+ *    `.startOf`, same scope (day/month/year only; `'week'` is
+ *    locale-dependent, deliberately out of scope). `.endOf(...)` is still
+ *    never translated, for the same reason Moment's/date-fns's adapters
+ *    don't attempt it either (see their own header comments).
+ *  - Milestone 15: `dayjs.tz(date, zone)` (the STATIC two-argument form,
+ *    found via `examples/dayjs-zenith-admin`) is recognized as its own
+ *    shape, not misreported as "no constructor call." Confirmed by direct
+ *    probing to have DIFFERENT semantics from the chained
+ *    `dayjs(date).tz(zone)` form above — it's wall-clock-*reinterpreting*
+ *    (treats `date`'s naive fields as local time in `zone`, discarding any
+ *    offset/`Z` of its own), not instant-preserving. Only mapped when
+ *    `date` is a string literal with no offset/`Z` of its own (the one case
+ *    confirmed statically safe); a non-literal `date` (the common
+ *    real-world case) or a literal that does carry an offset/`Z` stays
+ *    manual review rather than risk a silently wrong or throwing rewrite.
  */
 import type {
   CallChainLink,
@@ -156,6 +173,61 @@ function stripQuotes(text: string): string {
  */
 function safeLookup<T>(table: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+// Milestone 15: confirmed by direct probing that dayjs's .startOf(unit)
+// zeroes fields exactly like Moment's — the same STARTOF_SUPPORTED_UNITS
+// scope (day/month/year only; 'week' is locale-dependent, deliberately out
+// of scope here too) and the same .with({...}) translation adapter-moment
+// already validated.
+const STARTOF_SUPPORTED_UNITS: Record<string, string> = {
+  day: 'day',
+  month: 'month',
+  year: 'year',
+};
+
+/** `.startOf('day'|'month'|'year')` -> `.with({...})`, zeroing every field below the given unit. */
+function translateStartOf(
+  usageSiteId: string,
+  receiverExpr: string,
+  args: string[],
+  guess: TemporalType,
+): { ok: true; expr: string } | { ok: false; result: MappingResult } {
+  const [unitArgRaw] = args;
+  if (unitArgRaw === undefined) {
+    return { ok: false, result: manualReview(usageSiteId, '.startOf(...) needs a unit argument') };
+  }
+  const unit = stripQuotes(unitArgRaw);
+  if (!safeLookup(STARTOF_SUPPORTED_UNITS, unit)) {
+    return {
+      ok: false,
+      result: manualReview(
+        usageSiteId,
+        `.startOf('${unit}') is not supported — only 'day', 'month', and 'year' are translated`,
+      ),
+    };
+  }
+  const hasTime = guess === 'PlainDateTime' || guess === 'ZonedDateTime';
+  const timeFields = hasTime ? ', hour: 0, minute: 0, second: 0, millisecond: 0' : '';
+  if (unit === 'day') {
+    if (!hasTime) {
+      return {
+        ok: false,
+        result: manualReview(
+          usageSiteId,
+          `.startOf('day') on a ${guess} value has no time fields to zero`,
+        ),
+      };
+    }
+    return {
+      ok: true,
+      expr: `${receiverExpr}.with({ hour: 0, minute: 0, second: 0, millisecond: 0 })`,
+    };
+  }
+  if (unit === 'month') {
+    return { ok: true, expr: `${receiverExpr}.with({ day: 1${timeFields} })` };
+  }
+  return { ok: true, expr: `${receiverExpr}.with({ month: 1, day: 1${timeFields} })` };
 }
 
 /** `.add(amount, unit)` / `.subtract(amount, unit)` -> `.add({ <plural-unit>: amount })`. */
@@ -264,6 +336,21 @@ function buildRewrite(
       continue;
     }
 
+    if (link.method === 'startOf') {
+      const translated = translateStartOf(usageSiteId, text, link.args, guess);
+      if (!translated.ok) return translated.result;
+      text = translated.expr;
+      i += 1;
+      continue;
+    }
+
+    if (link.method === 'endOf') {
+      return manualReview(
+        usageSiteId,
+        ".endOf(...) is not translated — computing the exact last instant of a period isn't validated with enough confidence to ship yet",
+      );
+    }
+
     const mapper = safeLookup(METHOD_MAP, link.method);
     if (!mapper) {
       return manualReview(usageSiteId, `.${link.method}(...) has no dayjs -> Temporal mapping yet`);
@@ -276,6 +363,61 @@ function buildRewrite(
   // ever introduces a `Temporal.` reference; every method link appended
   // above never does on its own.
   return rewrite(usageSiteId, text, text.includes('Temporal.'));
+}
+
+function isQuotedStringLiteral(argText: string): boolean {
+  return /^'[^']*'$/.test(argText) || /^"[^"]*"$/.test(argText);
+}
+
+/**
+ * Milestone 15: confirmed by direct probing that `dayjs.tz(dateStr, zone)`
+ * (the STATIC two-argument form) has DIFFERENT semantics from the chained
+ * `dayjs(date).tz(zone)` form Milestone 11 already maps — it's wall-clock
+ * *reinterpreting* (treats `dateStr`'s naive date-time fields as local time
+ * in `zone`, discarding any offset/`Z` the string itself carries), not
+ * instant-preserving. Only mapped when the date argument is a string
+ * literal with no offset/`Z` of its own — the one case this tool can
+ * statically confirm is safe: `Temporal.PlainDateTime.from` throws on a
+ * bare `Z` suffix (confirmed), so a literal that DOES carry one, or any
+ * non-literal expression this tool can't inspect (the common real-world
+ * case — see `examples/dayjs-zenith-admin`), is left for manual review
+ * rather than risking a silently wrong or throwing rewrite.
+ */
+function mapStaticTz(
+  usageSiteId: string,
+  tzLink: CallChainLink,
+  rest: CallChainLink[],
+  guess: TemporalType,
+): MappingResult {
+  const [dateArg, zoneArg] = tzLink.args;
+  if (dateArg === undefined || zoneArg === undefined) {
+    return manualReview(usageSiteId, 'dayjs.tz(date, zone) needs both arguments');
+  }
+  if (guess !== 'ZonedDateTime') {
+    return manualReview(
+      usageSiteId,
+      `dayjs.tz(date, zone) classified ${guess} has no mapping yet — only ZonedDateTime is supported`,
+    );
+  }
+  if (!isQuotedStringLiteral(dateArg)) {
+    return manualReview(
+      usageSiteId,
+      'dayjs.tz(date, zone) reinterprets the wall-clock fields of `date` as local time in `zone` — a different, non-instant-preserving semantics than dayjs(date).tz(zone) — and this tool can only confirm that is safe for a literal string with no offset/Z of its own, not a variable or expression it cannot inspect',
+    );
+  }
+  const raw = stripQuotes(dateArg);
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    return manualReview(
+      usageSiteId,
+      "dayjs.tz(date, zone) discards date's own offset/Z and reinterprets its wall-clock fields as local time in `zone` instead — confirmed surprising behavior this tool won't silently reproduce for a string that carries its own offset",
+    );
+  }
+  return buildRewrite(
+    usageSiteId,
+    `Temporal.PlainDateTime.from(${dateArg}).toZonedDateTime(${zoneArg})`,
+    rest,
+    guess,
+  );
 }
 
 export const dayjsAdapter: LibraryAdapter = {
@@ -295,6 +437,9 @@ export const dayjsAdapter: LibraryAdapter = {
 
     if (chain.rootText === 'dayjs') {
       const [firstLink, ...rest] = chain.links;
+      if (firstLink?.method === 'tz' && firstLink.args.length >= 1) {
+        return mapStaticTz(chain.usageSiteId, firstLink, rest, guess);
+      }
       if (!firstLink || firstLink.method !== '') {
         return manualReview(chain.usageSiteId, 'dayjs referenced with no constructor call');
       }

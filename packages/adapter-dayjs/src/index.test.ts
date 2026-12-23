@@ -270,4 +270,92 @@ describe('dayjsAdapter.mapUsageSite', () => {
       }
     },
   );
+
+  describe('Milestone 15: .startOf(...)', () => {
+    it("translates .startOf('month')/.startOf('year') via .with({...}) on a date-only type", () => {
+      expect(
+        dayjsAdapter.mapUsageSite(
+          chain('d', [{ method: 'startOf', args: ["'month'"] }]),
+          classification('PlainDate'),
+        ),
+      ).toMatchObject({ newText: 'd.with({ day: 1 })' });
+
+      expect(
+        dayjsAdapter.mapUsageSite(
+          chain('d', [{ method: 'startOf', args: ["'year'"] }]),
+          classification('PlainDate'),
+        ),
+      ).toMatchObject({ newText: 'd.with({ month: 1, day: 1 })' });
+    });
+
+    it("translates .startOf('day') via .with({...}) zeroing time fields, only when the guess has time fields", () => {
+      expect(
+        dayjsAdapter.mapUsageSite(
+          chain('d', [{ method: 'startOf', args: ["'day'"] }]),
+          classification('PlainDateTime'),
+        ),
+      ).toMatchObject({ newText: 'd.with({ hour: 0, minute: 0, second: 0, millisecond: 0 })' });
+
+      const noTimeFields = dayjsAdapter.mapUsageSite(
+        chain('d', [{ method: 'startOf', args: ["'day'"] }]),
+        classification('PlainDate'),
+      );
+      expect(noTimeFields.type).toBe('manual-review');
+    });
+
+    it("flags .startOf('week') (locale-dependent) for manual review, same scope cut as adapter-moment", () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('d', [{ method: 'startOf', args: ["'week'"] }]),
+        classification('PlainDate'),
+      );
+      expect(result.type).toBe('manual-review');
+    });
+
+    it('still never translates .endOf(...)', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('d', [{ method: 'endOf', args: ["'day'"] }]),
+        classification('PlainDateTime'),
+      );
+      expect(result.type).toBe('manual-review');
+    });
+  });
+
+  describe('Milestone 15: dayjs.tz(date, zone) — the static two-argument form', () => {
+    it('maps an offset-less string literal via PlainDateTime.from(...).toZonedDateTime(...)', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('dayjs', [{ method: 'tz', args: ["'2024-06-15T10:00:00'", "'America/New_York'"] }]),
+        classification('ZonedDateTime'),
+      );
+      expect(result).toMatchObject({
+        newText:
+          "Temporal.PlainDateTime.from('2024-06-15T10:00:00').toZonedDateTime('America/New_York')",
+      });
+    });
+
+    it('flags a non-literal (variable) date argument for manual review — the common real-world shape', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('dayjs', [{ method: 'tz', args: ['sixDaysAgoDate', 'APP_TIME_ZONE'] }]),
+        classification('ZonedDateTime'),
+      );
+      expect(result.type).toBe('manual-review');
+    });
+
+    it('flags a literal that carries its own offset/Z for manual review — confirmed dayjs discards it, surprisingly', () => {
+      for (const literal of ["'2024-06-15T10:00:00Z'", "'2024-06-15T10:00:00+05:30'"]) {
+        const result = dayjsAdapter.mapUsageSite(
+          chain('dayjs', [{ method: 'tz', args: [literal, "'America/New_York'"] }]),
+          classification('ZonedDateTime'),
+        );
+        expect(result.type, `${literal} should be manual-review`).toBe('manual-review');
+      }
+    });
+
+    it('flags a non-ZonedDateTime classification for manual review', () => {
+      const result = dayjsAdapter.mapUsageSite(
+        chain('dayjs', [{ method: 'tz', args: ["'2024-06-15'", "'America/New_York'"] }]),
+        classification('PlainDate'),
+      );
+      expect(result.type).toBe('manual-review');
+    });
+  });
 });

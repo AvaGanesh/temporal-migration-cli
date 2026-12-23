@@ -15,6 +15,11 @@
  *    `Temporal.Instant.from(...).toZonedDateTimeISO(...)` instead, which
  *    only needs an offset — the offset-bearing seed below now agrees with
  *    real dayjs.
+ *  - Milestone 15: `.startOf('month'|'day')` agrees exactly with real dayjs
+ *    (same `.with({...})` field-zeroing adapter-moment already validated).
+ *    `dayjs.tz(seed, zone)` — the STATIC two-argument form, confirmed to have
+ *    DIFFERENT (wall-clock-reinterpreting) semantics from the chained form
+ *    above — also agrees exactly for an offset-less seed.
  */
 import dayjs from 'dayjs';
 import dayjsTimezone from 'dayjs/plugin/timezone.js';
@@ -316,6 +321,75 @@ export function buildDayjsValidationCases(): ValidationCase[] {
       observe: { old: '.valueOf()', new: '.epochMilliseconds' },
       seedCases: [
         { description: 'offset-bearing control case', seeds: ["'2024-06-15T10:00:00+02:00'"] },
+      ],
+    },
+    {
+      id: 'dayjs-startOf-month',
+      description: "dayjs(seed).startOf('month') classified PlainDate",
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'startOf', args: ["'month'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).startOf('month')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: ".format('YYYY-MM-DD')", new: '.toString()' },
+      seedCases: [{ description: 'mid-month date', seeds: ["'2024-06-15'"] }],
+    },
+    {
+      id: 'dayjs-startOf-day',
+      description: "dayjs(seed).startOf('day') classified PlainDateTime — zeroes time fields",
+      origins: [
+        {
+          classification: cls('PlainDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [
+              { method: '', args: [seed] },
+              { method: 'startOf', args: ["'day'"] },
+            ],
+          }),
+          buildOldExpression: (seed) => `dayjs(${seed}).startOf('day')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: ".format('YYYY-MM-DDTHH:mm:ss')", new: '.toString()' },
+      seedCases: [{ description: 'a non-midnight time', seeds: ["'2024-06-15T14:37:52'"] }],
+    },
+    {
+      id: 'dayjs-tz-static-zonedDateTime',
+      description:
+        "dayjs.tz(seed, 'America/New_York') (the static two-argument form) classified ZonedDateTime — confirmed wall-clock-reinterpreting, unlike the chained form above",
+      origins: [
+        {
+          classification: cls('ZonedDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'dayjs',
+            links: [{ method: 'tz', args: [seed, "'America/New_York'"] }],
+          }),
+          buildOldExpression: (seed) => `dayjs.tz(${seed}, 'America/New_York')`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('ZonedDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '.valueOf()', new: '.epochMilliseconds' },
+      seedCases: [
+        { description: 'an offset-less wall-clock string', seeds: ["'2024-06-15T10:00:00'"] },
       ],
     },
   ];
