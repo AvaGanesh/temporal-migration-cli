@@ -16,16 +16,19 @@
  *  - `.diff(other, 'unit')` is only rewritten when immediately followed by a
  *    bare `.unit` accessor matching the same unit (the exact shape our
  *    fixtures use); anything else is flagged rather than guessed.
- *  - `DateTime.fromISO(s).setZone(tz)` rewrites to
- *    `Temporal.ZonedDateTime.from(s).withTimeZone(tz)`, but
+ *  - FIXED (Milestone 11): `DateTime.fromISO(s).setZone(tz)` used to rewrite
+ *    to `Temporal.ZonedDateTime.from(s).withTimeZone(tz)`, but
  *    `Temporal.ZonedDateTime.from` throws unless `s` already carries a
  *    *bracketed* IANA zone identifier — a UTC offset alone isn't enough —
- *    while Luxon's `fromISO`/`setZone` never require either. In practice
- *    this means the rewrite throws for essentially any realistic `s`, not
- *    just offset-less ones. See battery.ts's `fromISO-setZone-zonedDateTime`
- *    case and `fromISO-instant` case (Milestone 4's validation harness),
- *    which confirm this at runtime rather than leaving it as a hand-checked
- *    claim.
+ *    while Luxon's `fromISO`/`setZone` never require either, so the rewrite
+ *    threw for essentially any realistic `s`. Now rewrites to
+ *    `Temporal.Instant.from(s).toZonedDateTimeISO(tz)` instead — `Instant.from`
+ *    only needs an offset (confirmed by direct probing), which fixes every
+ *    offset-bearing `s`. An `s` with no offset at all still throws: Luxon's
+ *    `setZone` on an offset-less string implicitly assumes the *system*
+ *    timezone, which this tool deliberately never guesses at (same reasoning
+ *    as Moment's `.local()`, left unmapped for the same reason). See
+ *    battery.ts's `fromISO-setZone-zonedDateTime` case.
  */
 import type {
   CallChainLink,
@@ -221,6 +224,17 @@ export const luxonAdapter: LibraryAdapter = {
         return buildRewrite(chain.usageSiteId, ctor, rest, guess);
       }
       if (firstLink.method === 'fromISO') {
+        // Milestone 11: when the chain is fromISO(...) immediately followed
+        // by setZone(...) and classified ZonedDateTime, parse as an Instant
+        // (only needs an offset, not a bracketed zone) and attach the zone
+        // via toZonedDateTimeISO — not ZonedDateTime.from(...).withTimeZone(...),
+        // which demands a bracketed zone the source string never has. See
+        // this file's header comment for what's fixed vs. still unreachable.
+        if (guess === 'ZonedDateTime' && rest[0]?.method === 'setZone') {
+          const [zoneLink, ...afterZone] = rest;
+          const newRoot = `Temporal.Instant.from(${firstLink.args.join(', ')}).toZonedDateTimeISO(${zoneLink!.args.join(', ')})`;
+          return buildRewrite(chain.usageSiteId, newRoot, afterZone, guess);
+        }
         const ctor = FROM_CONSTRUCTOR[guess];
         if (!ctor) {
           return manualReview(

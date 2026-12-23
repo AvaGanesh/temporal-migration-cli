@@ -35,10 +35,14 @@
  *    argument defaults to milliseconds (dayjs's own default) — confirmed,
  *    not assumed.
  *  - Day.js has no core-library timezone type without the `dayjs/plugin/timezone`
- *    plugin; `.tz(zone)` is mapped the same way Luxon's `.setZone` is
- *    (rename to `.withTimeZone`), inheriting the already-known
- *    `Temporal.ZonedDateTime.from` bracketed-zone requirement — not a new
- *    gap, the same one adapter-luxon already documents. Bare `.utc()` has
+ *    plugin. FIXED (Milestone 11): `dayjs(seed).tz(zone)` used to rewrite
+ *    through `Temporal.ZonedDateTime.from(seed).withTimeZone(zone)` (same
+ *    bracketed-zone gap documented for Luxon's `.setZone`), which threw for
+ *    essentially any realistic seed. Now rewrites through
+ *    `Temporal.Instant.from(seed).toZonedDateTimeISO(zone)` instead, which
+ *    only needs an offset — fixing every offset-bearing seed; an offset-less
+ *    seed still throws (same reasoning as Moment's unmapped `.local()`: this
+ *    tool never guesses the system timezone). Bare `.utc()` has
  *    no mapping attempted (falls through to the generic "no mapping yet"
  *    manual-review message): unlike `.tz(zone)`, mapping it correctly would
  *    need to pick between an Instant- or ZonedDateTime-shaped result
@@ -284,6 +288,16 @@ export const dayjsAdapter: LibraryAdapter = {
         return buildRewrite(chain.usageSiteId, ctor, rest, guess);
       }
       if (firstLink.args.length === 1) {
+        // Milestone 11: dayjs(seed).tz(zone), classified ZonedDateTime, no
+        // longer rewrites through ZonedDateTime.from(seed).withTimeZone(zone)
+        // (which demands a bracketed zone the seed never has) — parse as an
+        // Instant (only needs an offset) and attach the zone via
+        // toZonedDateTimeISO instead. See this file's header comment.
+        if (guess === 'ZonedDateTime' && rest[0]?.method === 'tz') {
+          const [zoneLink, ...afterZone] = rest;
+          const newRoot = `Temporal.Instant.from(${firstLink.args[0]}).toZonedDateTimeISO(${zoneLink!.args.join(', ')})`;
+          return buildRewrite(chain.usageSiteId, newRoot, afterZone, guess);
+        }
         const ctor = FROM_CONSTRUCTOR[guess];
         if (!ctor) {
           return manualReview(
