@@ -9,7 +9,8 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@temporal-migrate/core": "workspace:*",
@@ -17,6 +18,7 @@
   },
   "devDependencies": {
     "@types/luxon": "^3.6.2",
+    "@vitest/coverage-v8": "^2.1.4",
     "typescript": "^5.6.3",
     "vitest": "^2.1.4"
   }
