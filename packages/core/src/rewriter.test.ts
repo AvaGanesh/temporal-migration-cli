@@ -46,6 +46,39 @@ describe('parseCallChain', () => {
   });
 });
 
+describe('parseCallChain resultUsage', () => {
+  function firstCallExpressionIn(source: string) {
+    const project = new Project({ useInMemoryFileSystem: true });
+    const file = project.createSourceFile('test.ts', source);
+    return file.getDescendantsOfKind(SyntaxKind.CallExpression)[0]!;
+  }
+
+  it("flags a bare-statement call (result thrown away) as 'discarded'", () => {
+    const node = firstCallExpressionIn("function f(a) { a.add(1, 'day'); }");
+    expect(parseCallChain('site-1', node).resultUsage).toBe('discarded');
+  });
+
+  it("flags x = x.method(...) (Moment's own mutation idiom) as 'reassigned-same-name'", () => {
+    const node = firstCallExpressionIn("function f(a) { a = a.add(1, 'day'); }");
+    expect(parseCallChain('site-1', node).resultUsage).toBe('reassigned-same-name');
+  });
+
+  it("flags assignment to a DIFFERENT variable as 'other' — the original receiver could still be read elsewhere", () => {
+    const node = firstCallExpressionIn("function f(a) { const b = a.add(1, 'day'); }");
+    expect(parseCallChain('site-1', node).resultUsage).toBe('other');
+  });
+
+  it("flags a returned result as 'other'", () => {
+    const node = firstCallExpressionIn("function f(a) { return a.add(1, 'day'); }");
+    expect(parseCallChain('site-1', node).resultUsage).toBe('other');
+  });
+
+  it('does not mistake x = y.method(...) (a different receiver) for the same-name idiom', () => {
+    const node = firstCallExpressionIn("function f(a, b) { a = b.add(1, 'day'); }");
+    expect(parseCallChain('site-1', node).resultUsage).toBe('other');
+  });
+});
+
 describe('runRewriter (mechanics, via a fake adapter)', () => {
   const fakeAdapter: LibraryAdapter = {
     libraryName: 'luxon',

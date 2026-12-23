@@ -1,9 +1,9 @@
 /**
  * Module 1 — Scanner.
  *
- * Milestone 1 wired in Luxon only; Milestone 6 adds Day.js. The algorithm
- * generalizes to the remaining two libraries the same way — just another
- * entry in LIBRARY_MATCHERS — but date-fns and Moment aren't wired in yet.
+ * Milestone 1 wired in Luxon; Milestone 6 added Day.js; Milestone 7 adds
+ * Moment. The algorithm generalizes to date-fns the same way — just
+ * another entry in LIBRARY_MATCHERS — but that one isn't wired in yet.
  */
 import { createHash } from 'node:crypto';
 import { Identifier, ImportDeclaration, Node, Project, SourceFile, SyntaxKind } from 'ts-morph';
@@ -14,14 +14,15 @@ interface LibraryMatcher {
   test: (moduleSpecifier: string) => boolean;
 }
 
-// Luxon (Milestone 1) and Day.js (Milestone 6) are enabled. A dayjs plugin
-// import (e.g. 'dayjs/plugin/utc') only registers a plugin side effect and
-// is never itself a usage-site root, so it's deliberately not matched here
-// — only the bare 'dayjs' default import is. 'moment' and 'date-fns' remain
-// future milestones.
+// Luxon (Milestone 1), Day.js (Milestone 6), and Moment (Milestone 7) are
+// enabled. A dayjs plugin import (e.g. 'dayjs/plugin/utc') only registers a
+// plugin side effect and is never itself a usage-site root, so it's
+// deliberately not matched here — only the bare 'dayjs'/'moment' default
+// imports are. 'date-fns' remains a future milestone.
 const LIBRARY_MATCHERS: LibraryMatcher[] = [
   { library: 'luxon', test: (spec) => spec === 'luxon' },
   { library: 'dayjs', test: (spec) => spec === 'dayjs' },
+  { library: 'moment', test: (spec) => spec === 'moment' },
 ];
 
 function matchLibrary(moduleSpecifier: string): SourceLibrary | undefined {

@@ -22,7 +22,7 @@
  *    ones are rewritten — no stale-offset bugs from a forward pass.
  */
 import { createTwoFilesPatch } from 'diff';
-import { Identifier, Node, SourceFile } from 'ts-morph';
+import { Identifier, Node, SourceFile, SyntaxKind } from 'ts-morph';
 import { buildProject, type ScanProjectOptions } from './scanner.js';
 import type {
   CallChainLink,
@@ -32,6 +32,7 @@ import type {
   ManualReviewFlag,
   ParsedCallChain,
   Range,
+  ResultUsage,
   RewriteResult,
   RewriteRule,
   SourceLibrary,
@@ -45,6 +46,22 @@ function findNodeByRange(sourceFile: SourceFile, range: Range): Node | undefined
     node = node.getParent();
   }
   return node;
+}
+
+/** See `ResultUsage` in types.ts. Computed from the AST alone, around a chain's own root node. */
+function computeResultUsage(node: Node, rootText: string): ResultUsage {
+  const parent = node.getParent();
+  if (!parent) return 'other';
+  if (Node.isExpressionStatement(parent)) return 'discarded';
+  if (
+    Node.isBinaryExpression(parent) &&
+    parent.getOperatorToken().getKind() === SyntaxKind.EqualsToken &&
+    parent.getRight() === node
+  ) {
+    const left = parent.getLeft();
+    if (Node.isIdentifier(left) && left.getText() === rootText) return 'reassigned-same-name';
+  }
+  return 'other';
 }
 
 /** Decompose a chain-root node (as produced by the Scanner) into a flat, ts-morph-free link list. */
@@ -73,7 +90,8 @@ export function parseCallChain(usageSiteId: string, node: Node): ParsedCallChain
     break;
   }
 
-  return { usageSiteId, rootText: current.getText(), links };
+  const rootText = current.getText();
+  return { usageSiteId, rootText, links, resultUsage: computeResultUsage(node, rootText) };
 }
 
 function identifierStillReferenced(sourceFile: SourceFile, id: Identifier | undefined): boolean {

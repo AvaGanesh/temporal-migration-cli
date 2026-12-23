@@ -1,0 +1,147 @@
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  checkCoherence,
+  classifyUsageSites,
+  runRewriter,
+  scanProject,
+} from '@temporal-migrate/core';
+import { momentAdapter } from './index.js';
+
+const FIXTURES_DIR = path.resolve(
+  fileURLToPath(new URL('.', import.meta.url)),
+  '../../../fixtures/moment',
+);
+
+const sites = scanProject({ rootDir: FIXTURES_DIR });
+const classifications = classifyUsageSites(sites);
+const result = runRewriter({
+  rootDir: FIXTURES_DIR,
+  sites,
+  classifications,
+  adapter: momentAdapter,
+});
+
+function diffFor(fileName: string) {
+  const fileDiff = result.fileDiffs.find((f) => f.file.endsWith(fileName));
+  if (!fileDiff)
+    throw new Error(`no FileDiff for ${fileName} — was it expected to have zero rewrites?`);
+  return fileDiff.diff;
+}
+
+function manualReviewReasonFor(fileName: string, chainText: string) {
+  const site = sites.find((s) => s.file.endsWith(fileName) && s.chainText === chainText);
+  const flag = result.manualReviewFlags.find((f) => f.usageSiteId === site?.id);
+  return flag?.reason;
+}
+
+describe('end-to-end: scan -> classify -> momentAdapter -> runRewriter on the fixtures', () => {
+  it('produces no FileDiff for files where every site is AMBIGUOUS (01, 03, 10)', () => {
+    for (const f of ['01-basic-now.ts', '03-chained-format.ts', '10-ambiguous-passthrough.ts']) {
+      expect(result.fileDiffs.find((fd) => fd.file.endsWith(f))).toBeUndefined();
+    }
+  });
+
+  it('rewrites both confidently-classified Instant sites in 02', () => {
+    const diff = diffFor('02-parse-and-compare.ts');
+    expect(diff).toContain('Temporal.Instant.from(dateStr)');
+    expect(diff).toContain('Temporal.Now.instant()');
+  });
+
+  it('translates .diff(start, "day") into a truncated since/total in 04, without touching its AMBIGUOUS operands', () => {
+    const diff = diffFor('04-diff-duration.ts');
+    expect(diff).toContain(
+      "Math.trunc(end.since(start).total({ unit: 'days', relativeTo: start }))",
+    );
+    expect(diff).toContain('moment(a)');
+    expect(diff).toContain('moment(b)');
+  });
+
+  it('translates a mutating .add(...) reassigned to the same name in 05, including the getter read', () => {
+    const diff = diffFor('05-safe-reassignment.ts');
+    expect(diff).toContain('dt = dt.add({ years: 1 })');
+    expect(diff).toContain('dt.year');
+  });
+
+  it('flags the discarded .add(...).diff(...) in 06 for manual review, as a single combined site, while its siblings still rewrite', () => {
+    const reason = manualReviewReasonFor(
+      '06-discarded-mutation.ts',
+      "dt.add(1, 'year').diff(dt, 'day')",
+    );
+    expect(reason).toContain('discarded');
+    // The origin and the final getter read are independently confident and DO get rewritten.
+    const diff = diffFor('06-discarded-mutation.ts');
+    expect(diff).toContain('Temporal.PlainDate.from(iso)');
+    expect(diff).toContain('dt.year');
+    expect(diff).not.toMatch(/^\+.*\.add\(/m);
+  });
+
+  it('flags .add(...) assigned to a new variable in 07, while both sibling getter reads still translate', () => {
+    const diff = diffFor('07-unsafe-new-variable.ts');
+    expect(diff).toContain('dt.year');
+    expect(diff).toContain('advanced.year');
+    expect(diff).not.toMatch(/^\+.*\.add\(/m);
+    const reason = manualReviewReasonFor('07-unsafe-new-variable.ts', "dt.add(1, 'year')");
+    expect(reason).toContain("isn't reassigned back to the same variable");
+  });
+
+  it('rewrites both origins in 08 to PlainDate.from, translating .year() to a bare .year', () => {
+    const diff = diffFor('08-plain-date-fields.ts');
+    expect(diff).toContain('Temporal.PlainDate.from(a)');
+    expect(diff).toContain('Temporal.PlainDate.from(b)');
+    expect(diff).toContain('first.year === second.year');
+  });
+
+  it('rewrites the origin in 09 to PlainDateTime.from, translating .hour() to a bare .hour', () => {
+    const diff = diffFor('09-plain-date-time-fields.ts');
+    expect(diff).toContain('Temporal.PlainDateTime.from(iso)');
+    expect(diff).toContain('meeting.hour');
+    expect(diff).not.toMatch(/^\+.*\.hour\(\)/m);
+  });
+
+  it('flags exactly the 5 AMBIGUOUS sites plus 2 mutation-gated sites for manual review, and rewrites the other 17', () => {
+    const ambiguousCount = classifications.filter((c) => c.guess === 'AMBIGUOUS').length;
+    expect(ambiguousCount).toBe(5);
+    expect(result.manualReviewFlags).toHaveLength(7);
+
+    const totalRewritten = result.fileDiffs.reduce((n, f) => n + f.rewrittenSiteIds.length, 0);
+    expect(totalRewritten).toBe(17);
+    expect(sites).toHaveLength(24);
+  });
+
+  it('never lets a manual-review site slip into a rewrite, or vice versa', () => {
+    const rewrittenIds = new Set(result.fileDiffs.flatMap((f) => f.rewrittenSiteIds));
+    const manualIds = new Set(result.manualReviewFlags.map((f) => f.usageSiteId));
+    for (const site of sites) {
+      expect(rewrittenIds.has(site.id) && manualIds.has(site.id)).toBe(false);
+      expect(rewrittenIds.has(site.id) || manualIds.has(site.id)).toBe(true);
+    }
+  });
+});
+
+describe('checkCoherence over the fixture corpus', () => {
+  const warnings = checkCoherence(sites, result);
+
+  it('flags both operands of the 04-diff-duration.ts rewrite', () => {
+    const start = sites.find(
+      (s) => s.file.endsWith('04-diff-duration.ts') && s.chainText === "end.diff(start, 'day')",
+    );
+    const matches = warnings.filter((w) => w.usageSiteId === start?.id);
+    expect(matches.map((w) => w.dependsOnVariable).sort()).toEqual(['end', 'start']);
+  });
+
+  it("independently catches 07's aliasing risk from a different angle: advanced.year() depends on the un-rewritten .add(...)", () => {
+    const advancedRead = sites.find(
+      (s) => s.file.endsWith('07-unsafe-new-variable.ts') && s.chainText === 'advanced.year()',
+    );
+    const warning = warnings.find((w) => w.usageSiteId === advancedRead?.id);
+    expect(warning).toBeDefined();
+    expect(warning?.dependsOnVariable).toBe('advanced');
+    expect(warning?.reason).toContain("dt.add(1, 'year')");
+  });
+
+  it('produces exactly these 3 warnings across the whole fixture corpus', () => {
+    expect(warnings).toHaveLength(3);
+  });
+});
