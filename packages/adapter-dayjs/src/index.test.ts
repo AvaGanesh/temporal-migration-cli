@@ -244,4 +244,30 @@ describe('dayjsAdapter.mapUsageSite', () => {
     );
     expect(result.type).toBe('manual-review');
   });
+
+  it(
+    'flags .valueOf()/.toString()/.constructor() for manual review instead of splicing in ' +
+      'the inherited Object.prototype function itself — found by running the real published ' +
+      "package against a real open-source repo's code (plain object lookup tables like " +
+      "FIELD_GETTER_RENAME/METHOD_MAP inherit Object.prototype, so a bare `table['valueOf']` " +
+      'silently returns `Object.prototype.valueOf` instead of `undefined`)',
+    () => {
+      for (const method of ['valueOf', 'toString', 'constructor', 'hasOwnProperty']) {
+        const result = dayjsAdapter.mapUsageSite(
+          chain('dayjs', [
+            { method: '', args: ["'2024-01-01'"] },
+            { method, args: [] },
+          ]),
+          classification('Instant'),
+        );
+        expect(result.type, `.${method}() should be manual-review, not a rewrite`).toBe(
+          'manual-review',
+        );
+        if (result.type === 'manual-review') {
+          expect(result.reason).not.toContain('[native code]');
+          expect(result.reason).not.toContain('function');
+        }
+      }
+    },
+  );
 });

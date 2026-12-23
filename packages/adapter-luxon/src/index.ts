@@ -109,6 +109,21 @@ function stripQuotes(text: string): string {
   return text.replace(/^['"]|['"]$/g, '');
 }
 
+/**
+ * METHOD_MAP is a plain object literal keyed by a method name scanned out
+ * of real source — never a closed enum this adapter controls. Plain
+ * objects inherit `Object.prototype`, so a bare `METHOD_MAP[link.method]`
+ * for a method like `.valueOf()`/`.toString()` (both callable on any
+ * Luxon value, and extremely common in real code) silently returns the
+ * INHERITED built-in function instead of `undefined` (confirmed:
+ * `({}).valueOf` is `[Function: valueOf]`, not `undefined`), which would
+ * splice that function's stringified source directly into the rewritten
+ * output. `Object.hasOwn` guards the whole prototype-chain class of key.
+ */
+function safeLookup<T>(table: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 function buildRewrite(
   usageSiteId: string,
   rootText: string,
@@ -165,7 +180,7 @@ function buildRewrite(
       continue;
     }
 
-    const mapper = METHOD_MAP[link.method];
+    const mapper = safeLookup(METHOD_MAP, link.method);
     if (!mapper) {
       return manualReview(usageSiteId, `.${link.method}(...) has no Luxon -> Temporal mapping yet`);
     }

@@ -292,4 +292,27 @@ describe('dateFnsAdapter.mapUsageSite', () => {
     );
     expect(result.type).toBe('manual-review');
   });
+
+  it(
+    "flags 'valueOf'/'toString'/'constructor' function names for manual review instead of " +
+      'splicing in the inherited Object.prototype function itself — GET_FUNCTIONS/' +
+      'SET_FUNCTIONS/DURATION_KEY_BY_UNIT_SUFFIX are plain object literals and inherit ' +
+      "Object.prototype, so a bare `table['valueOf']` silently returns " +
+      '`Object.prototype.valueOf` instead of `undefined`. Not independently reachable through ' +
+      "the real Scanner (which only ever captures a name actually imported `from 'date-fns'`), " +
+      'but guarded for the same reason and the same fix cost as the other three adapters, ' +
+      "found by running the real published package against a real open-source repo's code",
+    () => {
+      for (const fnName of ['valueOf', 'toString', 'constructor', 'hasOwnProperty']) {
+        const result = dateFnsAdapter.mapUsageSite(chain(fnName, ['d']), classification('Instant'));
+        expect(result.type, `${fnName}(...) should be manual-review, not a rewrite`).toBe(
+          'manual-review',
+        );
+        if (result.type === 'manual-review') {
+          expect(result.reason).not.toContain('[native code]');
+          expect(result.reason).not.toContain('function');
+        }
+      }
+    },
+  );
 });

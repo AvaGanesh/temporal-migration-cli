@@ -196,4 +196,30 @@ describe('luxonAdapter.mapUsageSite', () => {
     );
     expect(result.type).toBe('manual-review');
   });
+
+  it(
+    'flags .valueOf()/.toString()/.constructor() for manual review instead of splicing in ' +
+      'the inherited Object.prototype function itself — METHOD_MAP is a plain object literal ' +
+      "and inherits Object.prototype, so a bare `table['valueOf']` silently returns " +
+      '`Object.prototype.valueOf` instead of `undefined` (found by running the real published ' +
+      "package against a real open-source repo's code)",
+    () => {
+      for (const method of ['valueOf', 'toString', 'constructor', 'hasOwnProperty']) {
+        const result = luxonAdapter.mapUsageSite(
+          chain('DateTime', [
+            { method: 'fromISO', args: ["'2024-01-01'"] },
+            { method, args: [] },
+          ]),
+          classification('Instant'),
+        );
+        expect(result.type, `.${method}() should be manual-review, not a rewrite`).toBe(
+          'manual-review',
+        );
+        if (result.type === 'manual-review') {
+          expect(result.reason).not.toContain('[native code]');
+          expect(result.reason).not.toContain('function');
+        }
+      }
+    },
+  );
 });

@@ -142,6 +142,22 @@ function stripQuotes(text: string): string {
   return text.replace(/^['"]|['"]$/g, '');
 }
 
+/**
+ * Every lookup table above is a plain object literal keyed by text scanned
+ * out of real source (a method name, a unit string) — never a closed enum
+ * this adapter controls. Plain objects inherit `Object.prototype`, so a
+ * bare `table[key]` for a key like `'valueOf'`/`'toString'`/`'constructor'`
+ * silently returns the INHERITED built-in function instead of `undefined`
+ * (confirmed: `({}).valueOf` is `[Function: valueOf]`, not `undefined`) —
+ * real code calling `.valueOf()`/`.toString()` on a dayjs value (both
+ * extremely common) would otherwise splice that function's stringified
+ * source directly into the rewritten output. `Object.hasOwn` guards
+ * against the whole prototype-chain class of key, not just those two.
+ */
+function safeLookup<T>(table: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 /** `.add(amount, unit)` / `.subtract(amount, unit)` -> `.add({ <plural-unit>: amount })`. */
 function translateAddSubtract(
   usageSiteId: string,
@@ -156,7 +172,7 @@ function translateAddSubtract(
     };
   }
   const unit = stripQuotes(unitArgRaw);
-  const key = UNIT_TO_DURATION_KEY[unit];
+  const key = safeLookup(UNIT_TO_DURATION_KEY, unit);
   if (!key) {
     return {
       ok: false,
@@ -224,7 +240,7 @@ function buildRewrite(
         return manualReview(usageSiteId, '.diff(...) needs at least one argument');
       }
       const unit = unitArgRaw ? stripQuotes(unitArgRaw) : 'millisecond';
-      const key = UNIT_TO_DURATION_KEY[unit];
+      const key = safeLookup(UNIT_TO_DURATION_KEY, unit);
       if (!key) {
         return manualReview(usageSiteId, `unsupported .diff(...) unit '${unit}'`);
       }
@@ -240,13 +256,15 @@ function buildRewrite(
       continue;
     }
 
-    if (link.args.length === 0 && FIELD_GETTER_RENAME[link.method]) {
-      text += `.${FIELD_GETTER_RENAME[link.method]}`;
+    const fieldGetterRename =
+      link.args.length === 0 ? safeLookup(FIELD_GETTER_RENAME, link.method) : undefined;
+    if (fieldGetterRename) {
+      text += `.${fieldGetterRename}`;
       i += 1;
       continue;
     }
 
-    const mapper = METHOD_MAP[link.method];
+    const mapper = safeLookup(METHOD_MAP, link.method);
     if (!mapper) {
       return manualReview(usageSiteId, `.${link.method}(...) has no dayjs -> Temporal mapping yet`);
     }
