@@ -142,16 +142,31 @@ const DURATION_KEY_BY_UNIT_SUFFIX: Record<string, string> = {
   Milliseconds: 'milliseconds',
 };
 
+/**
+ * GET_FUNCTIONS/SET_FUNCTIONS/DURATION_KEY_BY_UNIT_SUFFIX are plain object
+ * literals keyed by text derived from a scanned function name — in
+ * practice always a real date-fns export (the Scanner only ever captures
+ * `fnName` from an identifier actually imported `from 'date-fns'`), unlike
+ * the chaining adapters (Luxon/Day.js/Moment) where any JS built-in method
+ * name is reachable. Still guarded here for the same reason and the same
+ * fix cost: a plain object inherits `Object.prototype`, so a bare
+ * `table[key]` for `'valueOf'`/`'toString'`/`'constructor'` would silently
+ * return the INHERITED built-in function instead of `undefined`.
+ */
+function safeLookup<T>(table: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 function addSubDurationKey(fnName: string, prefix: 'add' | 'sub'): string | undefined {
   if (!fnName.startsWith(prefix)) return undefined;
-  return DURATION_KEY_BY_UNIT_SUFFIX[fnName.slice(prefix.length)];
+  return safeLookup(DURATION_KEY_BY_UNIT_SUFFIX, fnName.slice(prefix.length));
 }
 
 function differenceInDurationKey(fnName: string): string | undefined {
   if (!fnName.startsWith('differenceIn') || fnName.startsWith('differenceInCalendar')) {
     return undefined;
   }
-  return DURATION_KEY_BY_UNIT_SUFFIX[fnName.slice('differenceIn'.length)];
+  return safeLookup(DURATION_KEY_BY_UNIT_SUFFIX, fnName.slice('differenceIn'.length));
 }
 
 function translateStartOf(
@@ -293,7 +308,7 @@ function buildRewrite(
       return manualReview(usageSiteId, `${fnName}(...) needs a date argument`);
     return rewrite(usageSiteId, `(${date}.dayOfWeek % 7)`, false);
   }
-  const getField = GET_FUNCTIONS[fnName];
+  const getField = safeLookup(GET_FUNCTIONS, fnName);
   if (getField) {
     const [date] = args;
     if (date === undefined)
@@ -321,7 +336,7 @@ function buildRewrite(
       'setDay(...) sets the weekday by shifting the date within the current week — not a simple field write, needs manual review',
     );
   }
-  const setField = SET_FUNCTIONS[fnName];
+  const setField = safeLookup(SET_FUNCTIONS, fnName);
   if (setField) {
     const [date, value] = args;
     if (date === undefined || value === undefined) {

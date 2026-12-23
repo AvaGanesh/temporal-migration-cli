@@ -30,6 +30,12 @@
  *    gap #2 (Luxon converts to the system zone on parse; `PlainDateTime.from`
  *    never does), which is a separate, already-covered concern — mixing it in
  *    here would make a toFormat-specific regression harder to read.
+ *  - Milestone 15: `fromJSDate`/`fromMillis`/`fromHTTP`/`fromRFC2822` all agree
+ *    exactly via `.epochMilliseconds`/`.toMillis()` (both instant-preserving —
+ *    see index.ts's header comment); `fromSQL` agrees exactly via a
+ *    zone-independent wall-clock comparison for PlainDate/PlainDateTime, and
+ *    via `.epochMilliseconds`/`.toMillis()` for the `{ zone }` ZonedDateTime
+ *    case (confirmed wall-clock-reinterpreting, unlike the other four).
  */
 import { DateTime } from 'luxon';
 import { getTemporalValidationGlobal } from '@temporal-migrate/core';
@@ -312,6 +318,170 @@ export function buildLuxonValidationCases(): ValidationCase[] {
           seeds: ["'2024-03-05T09:07:03.045'"],
         },
       ],
+    },
+    {
+      id: 'fromJSDate-instant',
+      description: 'DateTime.fromJSDate(seed) classified Instant',
+      origins: [
+        {
+          classification: cls('Instant'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromJSDate', args: [seed] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromJSDate(${seed})`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('Instant'),
+      combineOld: passthroughOld,
+      observe: { old: '.toMillis()', new: '.epochMilliseconds' },
+      seedCases: [{ description: 'a plain JS Date', seeds: ["new Date('2024-06-15T10:00:00Z')"] }],
+    },
+    {
+      id: 'fromMillis-instant',
+      description: 'DateTime.fromMillis(seed) classified Instant',
+      origins: [
+        {
+          classification: cls('Instant'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromMillis', args: [seed] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromMillis(${seed})`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('Instant'),
+      combineOld: passthroughOld,
+      observe: { old: '.toMillis()', new: '.epochMilliseconds' },
+      seedCases: [{ description: 'an epoch-milliseconds number', seeds: ['1718445600000'] }],
+    },
+    {
+      id: 'fromHTTP-instant',
+      description: 'DateTime.fromHTTP(seed) classified Instant',
+      origins: [
+        {
+          classification: cls('Instant'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromHTTP', args: [seed] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromHTTP(${seed})`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('Instant'),
+      combineOld: passthroughOld,
+      observe: { old: '.toMillis()', new: '.epochMilliseconds' },
+      seedCases: [
+        {
+          description: 'an HTTP-date (RFC 7231) string',
+          seeds: ["'Sat, 15 Jun 2024 10:00:00 GMT'"],
+        },
+      ],
+    },
+    {
+      id: 'fromRFC2822-zonedDateTime',
+      description:
+        "DateTime.fromRFC2822(seed, { zone: 'America/New_York' }) classified ZonedDateTime",
+      origins: [
+        {
+          classification: cls('ZonedDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [
+              {
+                method: 'fromRFC2822',
+                args: [seed, "{ zone: 'America/New_York' }"],
+              },
+            ],
+          }),
+          buildOldExpression: (seed) =>
+            `DateTime.fromRFC2822(${seed}, { zone: 'America/New_York' })`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('ZonedDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '.toMillis()', new: '.epochMilliseconds' },
+      seedCases: [
+        {
+          description: 'an RFC 2822 string with a non-UTC source offset',
+          seeds: ["'Sat, 15 Jun 2024 10:00:00 +0530'"],
+        },
+      ],
+    },
+    {
+      id: 'fromSQL-plainDateTime',
+      description: 'DateTime.fromSQL(seed) classified PlainDateTime',
+      origins: [
+        {
+          classification: cls('PlainDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromSQL', args: [seed] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromSQL(${seed})`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDateTime'),
+      combineOld: passthroughOld,
+      // Zone-independent on purpose: fromSQL with no zone option attaches the
+      // *system* zone but never changes the parsed wall-clock fields, so
+      // comparing via a bare wall-clock format (never the system-zone-offset
+      // .toISO()) is the correct, zone-independent comparison here.
+      observe: { old: '.toFormat("yyyy-MM-dd\'T\'HH:mm:ss")', new: '.toString()' },
+      seedCases: [{ description: 'an SQL datetime string', seeds: ["'2024-06-15 10:00:00'"] }],
+    },
+    {
+      id: 'fromSQL-plainDate',
+      description: 'DateTime.fromSQL(seed) classified PlainDate',
+      origins: [
+        {
+          classification: cls('PlainDate'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromSQL', args: [seed] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromSQL(${seed})`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('PlainDate'),
+      combineOld: passthroughOld,
+      observe: { old: '.toISODate()', new: '.toString()' },
+      seedCases: [{ description: 'an SQL date-only string', seeds: ["'2024-06-15'"] }],
+    },
+    {
+      id: 'fromSQL-zonedDateTime',
+      description: "DateTime.fromSQL(seed, { zone: 'America/New_York' }) classified ZonedDateTime",
+      origins: [
+        {
+          classification: cls('ZonedDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromSQL', args: [seed, "{ zone: 'America/New_York' }"] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromSQL(${seed}, { zone: 'America/New_York' })`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('ZonedDateTime'),
+      combineOld: passthroughOld,
+      // Wall-clock-reinterpreting (unlike the other four constructors above):
+      // the { zone } option here changes the resulting instant, so this one
+      // DOES need an instant-based comparison, not a zone-independent one.
+      observe: { old: '.toMillis()', new: '.epochMilliseconds' },
+      seedCases: [{ description: 'an SQL datetime string', seeds: ["'2024-06-15 10:00:00'"] }],
     },
   ];
 }
