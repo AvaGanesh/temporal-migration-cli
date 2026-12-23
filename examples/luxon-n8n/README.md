@@ -10,21 +10,23 @@ just this package (~18MB) via `git sparse-checkout`, instead of the full ~1GB mo
 ./reproduce.sh
 ```
 
-## Results (after Milestone 15)
+## Results (after Milestone 18)
 
-Run against `temporal-migrate` with the Milestone 15 adapter expansions, 2026-12-23:
-
-```
-Total usage sites: 84
-By library: luxon  84
-```
+Run against `temporal-migrate` with the Milestone 18 fixes below, 2026-12-23:
 
 ```
-Rewritten: 7 usage site(s) across 2 file(s)
-Needs manual review: 77 usage site(s)
+Total usage sites: 87
+By library: luxon  87
 ```
 
-Coherence warnings: 0. Wall-clock time for the full `plan`: ~1.7s.
+```
+Rewritten: 6 usage site(s) across 2 file(s)
+Needs manual review: 81 usage site(s)
+```
+
+Coherence warnings: 5 (all `.isValid`-after-rewrite — see below). Wall-clock time for the full
+`plan`: ~1.8s. (Milestone 15's own results, right below, are left as originally written — they
+document a distinct finding.)
 
 **This went from 2 to 7 rewritten** after Milestone 15 added `fromJSDate`/`fromMillis`/
 `fromHTTP`/`fromRFC2822`/`fromSQL`/`local` constructor mappings — n8n's expression engine calls
@@ -41,12 +43,12 @@ A representative sample of what's still manual review, and why:
   used repeatedly; correctly AMBIGUOUS, since it reveals nothing about what Temporal type the
   checked value should become.
 - `DateTime.fromHTTP(dateString, { zone: defaultZone, setZone: true })` → now correctly mapped
-  through the new `fromHTTP` constructor — **but this specific call is actually one layer
-  earlier than it looks**: see the bug below.
+  through the new `fromHTTP` constructor — **this specific call was actually one layer earlier
+  than it looked**: see the two bugs below, both now fixed (Milestone 18).
 
-### A second real bug this re-run surfaced (pre-existing, not introduced by Milestone 15)
+### A second real bug this re-run surfaced — now fixed (Milestone 18)
 
-One rewritten line is **wrong**:
+One rewritten line was **wrong**, previously:
 
 ```diff
 -	const isoDate = DateTime.fromISO(dateString, { zone: defaultZone, setZone: true });
@@ -54,23 +56,37 @@ One rewritten line is **wrong**:
 ```
 
 Luxon's `fromISO(str, opts)` accepts its **own** second-argument options object
-(`{ zone, setZone, locale, ... }`) — a shape this adapter has never handled; it only special-cases
-a _chained_ `.setZone(...)` _method call_ (Milestone 11), not an inline options object passed
-directly to `fromISO` itself. The existing `fromISO` dispatch blindly joins every argument
-(`firstLink.args.join(', ')`) into the Temporal constructor call, so the whole options object
-gets forwarded verbatim to `Temporal.ZonedDateTime.from`, whose second parameter means something
-completely different (overflow behavior, not a zone to attach). Confirmed **pre-existing** —
-reproduced identically with Milestone 15's own changes reverted, so it predates this session's
-work and was already present in the published `0.1.0` package.
+(`{ zone, setZone, locale, ... }`) — a shape this adapter had never handled; it only
+special-cased a _chained_ `.setZone(...)` _method call_ (Milestone 11), not an inline options
+object passed directly to `fromISO` itself. The old `fromISO` dispatch blindly joined every
+argument (`firstLink.args.join(', ')`) into the Temporal constructor call, so the whole options
+object got forwarded verbatim to `Temporal.ZonedDateTime.from`, whose second parameter means
+something completely different (overflow behavior, not a zone to attach). Confirmed
+**pre-existing** — reproduced identically with Milestone 15's own changes reverted, so it
+predated that milestone and was already present in the published `0.1.0` package.
 
-Not fixed in this pass — flagged here rather than silently shipped, pending a decision on
-scope (same `fromISO(str, { zone, setZone })` risk likely also affects a `.setZone()`-less,
-offset-less seed the same way Milestone 11 already fixed for the chained form).
+**Fixed**: a bare `{ zone }` (or `{ zone, setZone: false }`) now correctly rewrites through the
+same `Temporal.Instant.from(str).toZonedDateTimeISO(zone)` pattern Milestone 11 already
+established for the chained form. `{ zone, setZone: true }` specifically is genuinely
+runtime-dependent — confirmed by direct probing that Luxon ignores `zone` entirely whenever
+`str` itself carries its own offset, using a fixed-offset zone derived from `str` instead, a
+branch this tool cannot resolve statically — so it now correctly declines instead of guessing.
+Re-running this exact example after the fix:
 
-### A third, more fundamental finding: Temporal has no `.isValid` at all
+```diff
+--const isoDate = DateTime.fromISO(dateString, { zone: defaultZone, setZone: true });
+++// declines: "fromISO(str, { ... }) with an inline options object is only translated for a
+++// { zone } (or { zone, setZone: false }) shape classified ZonedDateTime"
+```
 
-Looking at the surrounding code for the bug above surfaces something bigger. This exact real
-function tries five Luxon constructors in sequence, checking `.isValid` after each:
+The identical risk was found — and fixed the same way — in `fromHTTP`/`fromRFC2822`, both of
+which can also carry their own offset in the string itself (RFC2822 dates always have one; HTTP
+dates are always GMT); confirmed via direct probing against real `fromRFC2822`.
+
+### A third, more fundamental finding — now detected (Milestone 18)
+
+Looking at the surrounding code for the bug above surfaced something bigger. The exact real
+function above tries five Luxon constructors in sequence, checking `.isValid` after each:
 
 ```ts
 const fromJSDate = DateTime.fromJSDate(value, { zone: defaultZone });
@@ -86,10 +102,32 @@ never Luxon's lenient "return a non-throwing invalid object" style (the same roo
 documented in the root README's Known Limitations for `PlainDate.from` on a calendar-invalid
 date). Rewriting any of these five constructors leaves `if (rewritten.isValid)` **always
 falsy**, silently changing this function's control flow regardless of whether parsing actually
-succeeded — not a new bug in any one constructor mapping, but a gap in every one of them, and
-likely in every other adapter's constructors too, whenever downstream code checks `.isValid`.
+succeeded.
 
-Not fixed in this pass. A real fix would need the Scanner/Coherence checker to recognize a
-rewritten site's `.isValid` being read downstream as its own class of coherence warning — a
-bigger, separate piece of work, flagged here rather than something this round's changes
-attempted to solve.
+Temporal has no `.isValid` to add, so this can't be fixed at the rewrite level — instead, the
+Coherence checker now **detects** it: any rewritten site whose `flowContext` already recorded a
+`chained-call:isValid` tag (the Scanner's own existing per-property-read tagging, unchanged)
+is flagged as a new `'isvalid-after-rewrite'` coherence warning. Re-running this exact example:
+
+```
+"fromJSDate" (DateTime.fromJSDate(value, { zone: defaultZone })) was rewritten to a Temporal
+value, but is read via ".isValid" elsewhere in this file — Temporal has no .isValid property at
+all (confirmed: it's undefined, not false), so that check will always evaluate falsy after this
+rewrite, regardless of whether parsing actually succeeded
+```
+
+All 5 real sites in this function (`fromJSDate`, `httpDate`, `rfc2822Date`, `sqlDate`,
+`parsedDateTime`) are now flagged by name — every one of this run's 5 coherence warnings.
+
+### A fourth finding, from auditing the same risk class: `fromSQL` silently computes the wrong instant
+
+Checking whether `fromSQL` (the `sqlDate` site above) had the same `setZone` risk as
+`fromISO`/`fromHTTP`/`fromRFC2822` surfaced something worse: its rewrite,
+`Temporal.PlainDateTime.from(str).toZonedDateTime(zone)`, **silently discards any offset `str`
+itself carries** (confirmed: `Temporal.PlainDateTime.from('2024-01-01 10:00:00+02')` parses as
+if the `+02` weren't there), then wall-clock-reinterprets the remaining fields as being in
+`zone` — a genuinely different instant than real Luxon computes for the same offset-bearing
+input (confirmed: a 7-hour discrepancy against `America/New_York`). Not fixed in this pass — see
+the root README's Known Limitations for the full writeup; this is a real "silently wrong value,"
+not just a missed rewrite, and needs its own scoped fix rather than a rushed patch alongside the
+other three.

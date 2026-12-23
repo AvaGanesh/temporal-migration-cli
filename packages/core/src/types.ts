@@ -145,17 +145,30 @@ export interface LibraryAdapter {
 /**
  * Module 4a — Coherence checker output type.
  *
- * Flags a rewritten site that reads a variable whose own origin site was
- * left unrewritten (AMBIGUOUS/manual-review) — the rewritten line would call
- * a Temporal method on a value that's still the source library's type at
- * runtime. See packages/core/src/coherence.ts for the (heuristic, not a
- * real dataflow graph) detection logic.
+ * Two distinct risks, both surfaced the same way (a warning attached to a
+ * rewritten site, printed/exported alongside the diff) because both stem
+ * from the same root cause: this project's heuristics, not a real dataflow
+ * graph, can't fully verify what a variable actually holds by the time a
+ * line runs. See packages/core/src/coherence.ts for the detection logic.
+ *
+ *  - `'unrewritten-dependency'`: a rewritten site reads a variable whose own
+ *    origin site was left unrewritten (AMBIGUOUS/manual-review) — the
+ *    rewritten line would call a Temporal method on a value that's still
+ *    the source library's type at runtime.
+ *  - `'isvalid-after-rewrite'` (Milestone 18): a rewritten site is read via
+ *    `.isValid` elsewhere in the same file — Temporal has no `.isValid`
+ *    property at all (confirmed: `undefined`, not `false`), so that check
+ *    silently becomes always-falsy after the rewrite, regardless of whether
+ *    parsing actually succeeded. For this kind, `dependsOnUsageSiteId`
+ *    equals `usageSiteId` itself (there's no separate "other" site to
+ *    blame — the rewritten site is both the cause and the one flagged).
  */
 export interface CoherenceWarning {
   type: 'coherence-warning';
+  kind: 'unrewritten-dependency' | 'isvalid-after-rewrite';
   /** The site that WAS rewritten. */
   usageSiteId: string;
-  /** The origin site that was NOT rewritten. */
+  /** The origin site that was NOT rewritten (or, for 'isvalid-after-rewrite', the same as usageSiteId). */
   dependsOnUsageSiteId: string;
   dependsOnVariable: string;
   reason: string;

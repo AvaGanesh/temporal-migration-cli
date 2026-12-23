@@ -1,19 +1,31 @@
 /**
  * Module 4a — Coherence checker.
  *
- * Pure function of UsageSite[] + RewriteResult -> CoherenceWarning[]. Flags
- * a rewritten site that reads a variable whose own origin site was left
- * unrewritten (AMBIGUOUS/manual-review) — the rewritten line would call a
- * Temporal method on a value that's still the source library's type at
- * runtime (see fixtures/luxon/05-diff-duration.ts and 06-reassignment.ts).
+ * Pure function of UsageSite[] + RewriteResult -> CoherenceWarning[]. Two
+ * checks, both heuristic (not a real dataflow graph):
  *
- * Matching only a chain's root identifier against `assignedTo` under-covers
- * this: in `end.diff(start, 'days').days`, `end` is the root but `start` is
- * only an argument. Instead every identifier token in `chainText` is
- * checked. Like the Scanner's own FlowUse tagging, this is a heuristic, not
- * a real dataflow graph — it isn't scope-aware, so two unrelated variables
- * sharing a name in the same file can cross-contaminate. Accepted as a
- * documented limitation rather than building real scope resolution.
+ *  1. Flags a rewritten site that reads a variable whose own origin site
+ *     was left unrewritten (AMBIGUOUS/manual-review) — the rewritten line
+ *     would call a Temporal method on a value that's still the source
+ *     library's type at runtime (see fixtures/luxon/05-diff-duration.ts and
+ *     06-reassignment.ts). Matching only a chain's root identifier against
+ *     `assignedTo` under-covers this: in `end.diff(start, 'days').days`,
+ *     `end` is the root but `start` is only an argument. Instead every
+ *     identifier token in `chainText` is checked.
+ *  2. (Milestone 18) Flags a rewritten site whose own `flowContext` already
+ *     recorded a `chained-call:isValid` tag — i.e. some OTHER reference to
+ *     the same variable elsewhere in the file reads `.isValid` on it. Every
+ *     Temporal type has no `.isValid` property at all (confirmed directly:
+ *     `undefined`, not `false`), so Luxon's common `if (result.isValid) {
+ *     ... }` lenient-parsing idiom silently becomes always-falsy after this
+ *     rewrite — a real, previously undetected risk (see
+ *     examples/luxon-n8n/README.md, where this was first found and left
+ *     unfixed pending exactly this check).
+ *
+ * Like the Scanner's own FlowUse tagging, neither check is scope-aware —
+ * two unrelated variables sharing a name in the same file can
+ * cross-contaminate. Accepted as a documented limitation rather than
+ * building real scope resolution.
  */
 import type { CoherenceWarning, RewriteResult, UsageSite } from './types.js';
 
@@ -53,12 +65,28 @@ export function checkCoherence(sites: UsageSite[], result: RewriteResult): Coher
       if (rewrittenIds.has(origin.id)) continue;
       warnings.push({
         type: 'coherence-warning',
+        kind: 'unrewritten-dependency',
         usageSiteId: site.id,
         dependsOnUsageSiteId: origin.id,
         dependsOnVariable: varName,
         reason:
           `rewritten site reads "${varName}" (${site.chainText}), but its origin ` +
           `(${origin.chainText}) was not rewritten and may still be a ${origin.library} value at runtime`,
+      });
+    }
+
+    if (site.assignedTo && site.flowContext.includes('chained-call:isValid')) {
+      warnings.push({
+        type: 'coherence-warning',
+        kind: 'isvalid-after-rewrite',
+        usageSiteId: site.id,
+        dependsOnUsageSiteId: site.id,
+        dependsOnVariable: site.assignedTo,
+        reason:
+          `"${site.assignedTo}" (${site.chainText}) was rewritten to a Temporal value, but is ` +
+          `read via ".isValid" elsewhere in this file — Temporal has no .isValid property at ` +
+          `all (confirmed: it's undefined, not false), so that check will always evaluate ` +
+          `falsy after this rewrite, regardless of whether parsing actually succeeded`,
       });
     }
   }

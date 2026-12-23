@@ -52,6 +52,25 @@
  *    `DateTime.local()` (zero args) is mapped exactly like `DateTime.now()` —
  *    confirmed to be an alias for it; the positional-argument form
  *    (`DateTime.local(year, month, day, ...)`) is not translated.
+ *  - FIXED (Milestone 18): `DateTime.fromISO(s, { zone, setZone })` — an
+ *    inline options object passed directly as `fromISO`'s own second
+ *    argument — used to be blindly joined into whatever constructor the
+ *    overall guess picked (e.g. `Temporal.ZonedDateTime.from(s, { zone,
+ *    setZone })`), where that second argument means something unrelated
+ *    (overflow behavior). Only the *chained* `.setZone(tz)` form (no inline
+ *    options) was ever actually handled. Confirmed by direct probing
+ *    against real Luxon: a bare `{ zone }` (no `setZone`, or `setZone:
+ *    false`) always ends up displaying in `zone` regardless of whether `s`
+ *    carries its own offset — the same `Temporal.Instant.from(s)
+ *    .toZonedDateTimeISO(zone)` pattern Milestone 11 already established.
+ *    But `{ zone, setZone: true }` is genuinely runtime-dependent: if `s`
+ *    itself carries an offset, Luxon uses a *fixed-offset zone derived from
+ *    `s`* and ignores `zone` entirely; if `s` has no offset, `zone` is used
+ *    after all — a branch this tool cannot resolve statically (same
+ *    "offset-less string" class of risk already documented elsewhere).
+ *    `extractSafeZoneFromFromISOOptions` only recognizes the unambiguous
+ *    `{ zone }` / `{ zone, setZone: false }` shape; `setZone: true`, or any
+ *    other/unexpected key, now correctly declines instead of guessing.
  */
 import type {
   CallChainLink,
@@ -145,6 +164,30 @@ function extractZoneOption(optsArgText: string | undefined): string | undefined 
   if (!optsArgText) return undefined;
   const match = /\bzone\s*:\s*([^,}]+)/.exec(optsArgText);
   return match?.[1]?.trim();
+}
+
+const SET_ZONE_TRUE_PATTERN = /\bsetZone\s*:\s*true\b/;
+
+/**
+ * Used wherever the source string itself can carry its own offset/zone
+ * info — `fromISO` and `fromRFC2822`/`fromHTTP` (RFC2822 dates always
+ * carry an offset; HTTP dates are always GMT) — unlike `fromJSDate`/
+ * `fromMillis`, which take a JS Date/epoch-ms input that never has an
+ * "own offset" for `setZone` to mean anything, and so keep using the
+ * plain `extractZoneOption` instead. Confirmed by direct probing (for
+ * both `fromISO` and `fromRFC2822`): `setZone: true` makes Luxon IGNORE
+ * the `zone` option entirely whenever the string itself carries an offset
+ * (using a fixed-offset zone derived from the string instead) — a branch
+ * this tool cannot resolve statically for an arbitrary runtime string, so
+ * this declines (returns undefined) whenever `setZone: true` appears,
+ * rather than risk silently picking the wrong ZONE identity (the Instant
+ * itself would still be correct either way, but downstream
+ * `.zoneName`/`.offset` reads would not be).
+ */
+function extractSafeZoneOption(optsArgText: string | undefined): string | undefined {
+  if (!optsArgText) return undefined;
+  if (SET_ZONE_TRUE_PATTERN.test(optsArgText)) return undefined;
+  return extractZoneOption(optsArgText);
 }
 
 /**
@@ -288,6 +331,27 @@ export const luxonAdapter: LibraryAdapter = {
           const newRoot = `Temporal.Instant.from(${firstLink.args.join(', ')}).toZonedDateTimeISO(${zoneLink!.args.join(', ')})`;
           return buildRewrite(chain.usageSiteId, newRoot, afterZone, guess);
         }
+        // Milestone 18: fromISO's own SECOND argument (an inline options
+        // object, as opposed to the chained .setZone(...) form above) used
+        // to be blindly joined into FROM_CONSTRUCTOR[guess] below — wrong
+        // whenever that argument carries `{ zone, setZone }` (which means
+        // something unrelated to any Temporal "from" constructor's second
+        // parameter). See extractSafeZoneOption's own comment for exactly
+        // which shapes are safe to translate vs. must decline.
+        if (firstLink.args.length === 2) {
+          if (guess === 'ZonedDateTime') {
+            const zoneExpr = extractSafeZoneOption(firstLink.args[1]);
+            if (zoneExpr !== undefined) {
+              const newRoot = `Temporal.Instant.from(${firstLink.args[0]}).toZonedDateTimeISO(${zoneExpr})`;
+              return buildRewrite(chain.usageSiteId, newRoot, rest, guess);
+            }
+          }
+          return manualReview(
+            chain.usageSiteId,
+            'fromISO(str, { ... }) with an inline options object is only translated for a ' +
+              '{ zone } (or { zone, setZone: false }) shape classified ZonedDateTime — needs manual review',
+          );
+        }
         const ctor = FROM_CONSTRUCTOR[guess];
         if (!ctor) {
           return manualReview(
@@ -370,11 +434,16 @@ export const luxonAdapter: LibraryAdapter = {
           );
         }
         if (guess === 'ZonedDateTime') {
-          const zone = extractZoneOption(optsArg);
+          // Milestone 18: both formats can carry their own offset (RFC2822
+          // dates always have one; HTTP dates are always GMT) — same
+          // `setZone: true` risk as fromISO, confirmed by direct probing
+          // against real fromRFC2822. extractSafeZoneOption declines rather
+          // than guess when it's present.
+          const zone = extractSafeZoneOption(optsArg);
           if (!zone) {
             return manualReview(
               chain.usageSiteId,
-              `DateTime.${firstLink.method}(...) classified ZonedDateTime needs an explicit { zone: ... } option — this tool never guesses the system timezone`,
+              `DateTime.${firstLink.method}(...) classified ZonedDateTime needs an explicit { zone: ... } option (without setZone: true, which this tool cannot resolve statically) — this tool never guesses the system timezone`,
             );
           }
           return buildRewrite(

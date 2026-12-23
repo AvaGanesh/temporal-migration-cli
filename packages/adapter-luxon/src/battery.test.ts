@@ -45,6 +45,24 @@ describe('runValidationBattery(luxonAdapter) against real luxon + real temporal-
     },
   );
 
+  it(
+    'reproduces gap #2 for the inline { zone } options-object form too (Milestone 18) — ' +
+      'same offset-less-string limitation as the chained .setZone(...) form, since both ' +
+      'route through Temporal.Instant.from(...)',
+    () => {
+      const finding = findingFor(
+        'fromISO-inline-zone-option-zonedDateTime',
+        'offset-less (assumes zone, by design)',
+      );
+      expect(finding).toBeDefined();
+      expect(finding?.old).toMatchObject({ threw: false });
+      expect(finding?.new).toMatchObject({ threw: true, errorName: 'RangeError' });
+      expect(
+        findingFor('fromISO-inline-zone-option-zonedDateTime', 'offset-bearing control case'),
+      ).toBeUndefined();
+    },
+  );
+
   it('agrees on leap-day parsing and a year-boundary date (regression anchors)', () => {
     expect(findingFor('fromISO-plainDate', 'leap day in a leap year')).toBeUndefined();
     expect(findingFor('fromISO-plainDate', 'year boundary')).toBeUndefined();
@@ -65,8 +83,8 @@ describe('runValidationBattery(luxonAdapter) against real luxon + real temporal-
     expect(findingFor('diff-since-total-duration', 'spans Feb in a leap year')).toBeUndefined();
   });
 
-  it('produces exactly the 5 known mismatches and no others', () => {
-    expect(findings).toHaveLength(5);
+  it('produces exactly the 6 known mismatches and no others', () => {
+    expect(findings).toHaveLength(6);
   });
 
   it('agrees exactly on .toFormat(...) for PlainDate and PlainDateTime seeds, including a leap day and midnight', () => {

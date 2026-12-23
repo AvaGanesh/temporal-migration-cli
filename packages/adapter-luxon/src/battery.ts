@@ -174,6 +174,37 @@ export function buildLuxonValidationCases(): ValidationCase[] {
       ],
     },
     {
+      // Milestone 18: fromISO's own inline options object — as opposed to
+      // the chained .setZone(...) case right above — confirmed to agree
+      // with real Luxon for the `{ zone }` (no setZone, or setZone: false)
+      // shape this adapter now safely translates. `{ zone, setZone: true }`
+      // is deliberately NOT battery-tested here: it's intentionally
+      // declined rather than translated (see extractSafeZoneOption's own
+      // comment in index.ts for why that branch is runtime-dependent and
+      // can't be resolved statically).
+      id: 'fromISO-inline-zone-option-zonedDateTime',
+      description: "DateTime.fromISO(seed, { zone: 'America/New_York' }) classified ZonedDateTime",
+      origins: [
+        {
+          classification: cls('ZonedDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromISO', args: [seed, "{ zone: 'America/New_York' }"] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromISO(${seed}, { zone: 'America/New_York' })`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('ZonedDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '.toMillis()', new: '.epochMilliseconds' },
+      seedCases: [
+        { description: 'offset-bearing control case', seeds: ["'2024-06-15T10:00:00+02:00'"] },
+        { description: 'offset-less (assumes zone, by design)', seeds: ["'2024-06-15T10:00:00'"] },
+      ],
+    },
+    {
       id: 'diff-since-total-duration',
       description: "end.diff(start, 'days').days classified Duration (two-origin case)",
       origins: [

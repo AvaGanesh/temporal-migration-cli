@@ -8,6 +8,7 @@ function site(
   start: number,
   chainText: string,
   assignedTo?: string,
+  flowContext: UsageSite['flowContext'] = [],
 ): UsageSite {
   return {
     id,
@@ -16,7 +17,7 @@ function site(
     range: { start, end: start + chainText.length },
     chainText,
     assignedTo,
-    flowContext: [],
+    flowContext,
   };
 }
 
@@ -36,6 +37,7 @@ describe('checkCoherence', () => {
     expect(warnings).toEqual([
       {
         type: 'coherence-warning',
+        kind: 'unrewritten-dependency',
         usageSiteId: dependent.id,
         dependsOnUsageSiteId: origin.id,
         dependsOnVariable: 'dt',
@@ -103,4 +105,46 @@ describe('checkCoherence', () => {
       ]);
     },
   );
+
+  describe('Milestone 18: .isValid read after rewrite', () => {
+    it('flags a rewritten site whose flowContext records a downstream .isValid read', () => {
+      const origin = site('origin', 'a.ts', 0, 'DateTime.fromJSDate(date)', 'parsed', [
+        'chained-call:isValid',
+      ]);
+      const warnings = checkCoherence([origin], resultWithRewritten([origin.id]));
+
+      expect(warnings).toEqual([
+        {
+          type: 'coherence-warning',
+          kind: 'isvalid-after-rewrite',
+          usageSiteId: origin.id,
+          dependsOnUsageSiteId: origin.id,
+          dependsOnVariable: 'parsed',
+          reason:
+            '"parsed" (DateTime.fromJSDate(date)) was rewritten to a Temporal value, but is ' +
+            'read via ".isValid" elsewhere in this file — Temporal has no .isValid property at ' +
+            "all (confirmed: it's undefined, not false), so that check will always evaluate " +
+            'falsy after this rewrite, regardless of whether parsing actually succeeded',
+        },
+      ]);
+    });
+
+    it('does not flag an un-rewritten site even if it has a downstream .isValid read', () => {
+      const origin = site('origin', 'a.ts', 0, 'DateTime.fromJSDate(date)', 'parsed', [
+        'chained-call:isValid',
+      ]);
+      const warnings = checkCoherence([origin], resultWithRewritten([]));
+
+      expect(warnings).toEqual([]);
+    });
+
+    it('does not flag a rewritten site with no .isValid read at all', () => {
+      const origin = site('origin', 'a.ts', 0, 'DateTime.fromJSDate(date)', 'parsed', [
+        'chained-call:year',
+      ]);
+      const warnings = checkCoherence([origin], resultWithRewritten([origin.id]));
+
+      expect(warnings).toEqual([]);
+    });
+  });
 });
