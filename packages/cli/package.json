@@ -15,6 +15,7 @@
     "@temporal-migrate/adapter-date-fns": "workspace:*",
     "@temporal-migrate/adapter-dayjs": "workspace:*",
     "@temporal-migrate/adapter-luxon": "workspace:*",
+    "@temporal-migrate/adapter-moment": "workspace:*",
     "@temporal-migrate/core": "workspace:*",
     "commander": "^12.1.0"
   },

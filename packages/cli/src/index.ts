@@ -18,10 +18,12 @@ import {
 import { dateFnsAdapter } from '@temporal-migrate/adapter-date-fns';
 import { dayjsAdapter } from '@temporal-migrate/adapter-dayjs';
 import { luxonAdapter } from '@temporal-migrate/adapter-luxon';
+import { momentAdapter } from '@temporal-migrate/adapter-moment';
 
 const ADAPTERS: Record<string, LibraryAdapter> = {
   luxon: luxonAdapter,
   dayjs: dayjsAdapter,
+  moment: momentAdapter,
   'date-fns': dateFnsAdapter,
 };
 
