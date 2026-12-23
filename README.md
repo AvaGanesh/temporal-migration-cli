@@ -60,6 +60,17 @@ either produces a `ManualReviewFlag` or is caught by the Validation harness.
   through `Temporal.Instant.from(s).toZonedDateTimeISO(tz)` instead, which only needs an offset
   (confirmed by direct probing) — fixes every offset-bearing seed. An `s` with **no offset at
   all** still throws (see below — that part is by design, not a bug).
+- **Milestone 14 — a prototype-pollution crash, found by running the real published package
+  against real open-source code (see `examples/`).** `FIELD_GETTER_RENAME`/`METHOD_MAP`/
+  `UNIT_TO_DURATION_KEY`/etc. in every adapter are plain object literals keyed by text scanned
+  out of real source (a method name, a unit string). Plain objects inherit `Object.prototype`,
+  so `table['valueOf']` silently returned the _inherited_ `Object.prototype.valueOf` function
+  instead of `undefined` (confirmed: `({}).valueOf` is `[Function: valueOf]`) — real code
+  calling `.valueOf()`/`.toString()` on a moment/dayjs/luxon value (both extremely common)
+  spliced that function's stringified source directly into the rewritten output, which
+  `ts-morph` then correctly rejected as a syntax error. Fixed in all four adapters via an
+  `Object.hasOwn`-guarded lookup helper; regression tests cover `.valueOf()`/`.toString()`/
+  `.constructor()`/`.hasOwnProperty()` in every adapter's `index.test.ts`.
 
 ### Architectural, by design (not bugs — no fix planned)
 
@@ -117,6 +128,14 @@ every item below:
   string, like Moment's/Day.js's multi-arg constructor). Anything chained directly onto a
   date-fns call (date-fns never chains in the first place).
 
+Gaps found specifically by running the real published package against real open-source
+repositories (`examples/`, not the fixture corpus) — see `examples/README.md` for the full
+writeup: **Luxon**'s adapter only maps `DateTime.fromISO`/`DateTime.now` as constructors; real
+code also calls `fromJSDate`, `fromHTTP`, `fromRFC2822`, `fromSQL`, `fromMillis`, and `local`,
+none of which are mapped yet. **Day.js**'s adapter has no `.startOf(...)`/`.endOf(...)` mapping
+at all (Moment's and date-fns's both have one). `dayjs.tz(date, zone)` (the timezone plugin's
+_static_ two-argument form) isn't recognized — only the chained instance form `dayjs(date).tz(zone)` is.
+
 ## Packages
 
 ```
@@ -135,6 +154,8 @@ temporal-migrate/
 │   ├── dayjs/      # same idea, for Day.js
 │   ├── moment/     # same idea, for Moment
 │   └── date-fns/   # same idea, for date-fns
+├── examples/       # the published package run against real open-source repos (one per
+│                    # object-oriented source library) — see examples/README.md
 └── .github/workflows/ci.yml
 ```
 
