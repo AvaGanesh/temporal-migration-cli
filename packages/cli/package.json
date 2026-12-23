@@ -1,26 +1,64 @@
 {
-  "name": "@temporal-migrate/cli",
+  "name": "temporal-migrate",
   "version": "0.1.0",
+  "description": "Scan a JS/TS codebase for Moment/date-fns/Day.js/Luxon usage, classify it by Temporal type, and rewrite call sites to the Temporal API.",
+  "keywords": [
+    "temporal",
+    "codemod",
+    "migration",
+    "moment",
+    "dayjs",
+    "day.js",
+    "luxon",
+    "date-fns",
+    "date",
+    "time",
+    "cli"
+  ],
+  "homepage": "https://github.com/AvaGanesh/temporal-migration-cli#readme",
+  "bugs": "https://github.com/AvaGanesh/temporal-migration-cli/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AvaGanesh/temporal-migration-cli.git"
+  },
+  "license": "MIT",
+  "author": "Ganesh Avabratha",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "bin": {
     "temporal-migrate": "./dist/index.js"
   },
-  "main": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -b",
+    "bundle": "node ./scripts/bundle.mjs",
     "test": "vitest run --passWithNoTests",
-    "test:coverage": "vitest run --coverage --passWithNoTests"
+    "test:coverage": "vitest run --coverage --passWithNoTests",
+    "prepublishOnly": "node ./scripts/bundle.mjs"
   },
   "dependencies": {
+    "commander": "^12.1.0",
+    "date-fns": "^4.1.0",
+    "dayjs": "^1.11.13",
+    "diff": "^7.0.0",
+    "luxon": "^3.7.2",
+    "moment": "^2.30.1",
+    "temporal-polyfill": "^1.0.9",
+    "ts-morph": "^24.0.0"
+  },
+  "devDependencies": {
     "@temporal-migrate/adapter-date-fns": "workspace:*",
     "@temporal-migrate/adapter-dayjs": "workspace:*",
     "@temporal-migrate/adapter-luxon": "workspace:*",
     "@temporal-migrate/adapter-moment": "workspace:*",
     "@temporal-migrate/core": "workspace:*",
-    "commander": "^12.1.0"
-  },
-  "devDependencies": {
+    "@types/luxon": "^3.6.2",
     "@vitest/coverage-v8": "^2.1.4",
+    "esbuild": "^0.24.0",
     "typescript": "^5.6.3",
     "vitest": "^2.1.4"
   }

@@ -26,6 +26,12 @@ jobs:
       - run: pnpm -r build
       - run: pnpm -r test:coverage
 
+      - name: Bundle the published CLI artifact and smoke-test it standalone
+        run: |
+          pnpm --filter temporal-migrate run bundle
+          node packages/cli/dist/index.js --help
+          node packages/cli/dist/index.js plan fixtures/luxon --library luxon
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
