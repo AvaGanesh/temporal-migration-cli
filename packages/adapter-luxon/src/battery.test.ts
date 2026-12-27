@@ -83,6 +83,26 @@ describe('runValidationBattery(luxonAdapter) against real luxon + real temporal-
     expect(findingFor('diff-since-total-duration', 'spans Feb in a leap year')).toBeUndefined();
   });
 
+  it(
+    'agrees exactly on an offset-bearing fromSQL seed (Milestone 19) — the old ' +
+      'unconditional PlainDateTime.from(...).toZonedDateTime(...) rewrite would have silently ' +
+      'disagreed by several hours here',
+    () => {
+      expect(
+        findingFor(
+          'fromSQL-offset-bearing-zonedDateTime',
+          'an SQL datetime string with its own +02 offset',
+        ),
+      ).toBeUndefined();
+      expect(
+        findingFor(
+          'fromSQL-offset-bearing-zonedDateTime',
+          'an SQL datetime string with a trailing Z',
+        ),
+      ).toBeUndefined();
+    },
+  );
+
   it('produces exactly the 6 known mismatches and no others', () => {
     expect(findings).toHaveLength(6);
   });

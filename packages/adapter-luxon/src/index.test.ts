@@ -339,11 +339,13 @@ describe('luxonAdapter.mapUsageSite', () => {
 
       expect(
         luxonAdapter.mapUsageSite(
-          chain('DateTime', [{ method: 'fromSQL', args: ['sqlStr', "{ zone: 'utc' }"] }]),
+          chain('DateTime', [
+            { method: 'fromSQL', args: ["'2024-01-01 10:00:00'", "{ zone: 'utc' }"] },
+          ]),
           classification('ZonedDateTime'),
         ),
       ).toMatchObject({
-        newText: "Temporal.PlainDateTime.from(sqlStr).toZonedDateTime('utc')",
+        newText: "Temporal.PlainDateTime.from('2024-01-01 10:00:00').toZonedDateTime('utc')",
       });
 
       const noZone = luxonAdapter.mapUsageSite(
@@ -351,6 +353,66 @@ describe('luxonAdapter.mapUsageSite', () => {
         classification('ZonedDateTime'),
       );
       expect(noZone.type).toBe('manual-review');
+    });
+  });
+
+  describe('Milestone 19: fromSQL(str, { zone }) offset-bearing vs. offset-less literal seeds', () => {
+    it(
+      'routes an offset-bearing literal through Instant.from(...).toZonedDateTimeISO(...) ' +
+        'instead of the wall-clock-reinterpreting rewrite — confirmed by direct probing that ' +
+        'fromSQL is actually instant-preserving when `str` carries its own offset, and the old ' +
+        'unconditional PlainDateTime.from(...).toZonedDateTime(...) rewrite silently discarded ' +
+        'that offset, computing a genuinely different (wrong) instant',
+      () => {
+        const result = luxonAdapter.mapUsageSite(
+          chain('DateTime', [
+            { method: 'fromSQL', args: ["'2024-01-01 10:00:00+02'", "{ zone: 'utc' }"] },
+          ]),
+          classification('ZonedDateTime'),
+        );
+        expect(result).toMatchObject({
+          type: 'rewrite',
+          newText: "Temporal.Instant.from('2024-01-01 10:00:00+02').toZonedDateTimeISO('utc')",
+        });
+      },
+    );
+
+    it('also recognizes a trailing Z as an offset marker, same as the +HH:MM form', () => {
+      const result = luxonAdapter.mapUsageSite(
+        chain('DateTime', [
+          { method: 'fromSQL', args: ["'2024-01-01 10:00:00Z'", "{ zone: 'utc' }"] },
+        ]),
+        classification('ZonedDateTime'),
+      );
+      expect(result).toMatchObject({
+        newText: "Temporal.Instant.from('2024-01-01 10:00:00Z').toZonedDateTimeISO('utc')",
+      });
+    });
+
+    it(
+      'declines a non-literal argument outright — a variable/expression could carry an ' +
+        "offset or not, and this tool can't inspect its runtime content to tell",
+      () => {
+        const result = luxonAdapter.mapUsageSite(
+          chain('DateTime', [{ method: 'fromSQL', args: ['dateString', "{ zone: 'utc' }"] }]),
+          classification('ZonedDateTime'),
+        );
+        expect(result.type).toBe('manual-review');
+        expect((result as { reason: string }).reason).toContain('literal string argument');
+      },
+    );
+
+    it('declines { zone, setZone: true } for fromSQL too, same as fromISO/fromHTTP/fromRFC2822', () => {
+      const result = luxonAdapter.mapUsageSite(
+        chain('DateTime', [
+          {
+            method: 'fromSQL',
+            args: ["'2024-01-01 10:00:00+02'", "{ zone: 'utc', setZone: true }"],
+          },
+        ]),
+        classification('ZonedDateTime'),
+      );
+      expect(result.type).toBe('manual-review');
     });
   });
 

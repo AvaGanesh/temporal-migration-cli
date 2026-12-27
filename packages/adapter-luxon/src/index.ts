@@ -40,12 +40,25 @@
  *    for both formats on Node/V8 (confirmed), though relying on `Date`'s
  *    legacy string parsing is an engine-dependent assumption future adapters
  *    should keep probing if this tool ever targets non-Node runtimes.
- *    `fromSQL`, by contrast, is **wall-clock-reinterpreting** like Luxon's own
- *    `setZone`/Moment's/Day.js's offset-less-string behavior (confirmed: a
- *    `{ zone }` option changes the resulting instant, not just its display) —
- *    it routes through `Temporal.PlainDateTime.from(s)` (confirmed: Temporal's
- *    parser accepts the SQL space separator directly, no `'T'` substitution
- *    needed) and `.toZonedDateTime(zone)` rather than `toZonedDateTimeISO`.
+ *    `fromSQL`, by contrast, is **wall-clock-reinterpreting** ONLY when `s`
+ *    has no offset of its own (confirmed: a `{ zone }` option then changes
+ *    the resulting instant, not just its display) — it routes through
+ *    `Temporal.PlainDateTime.from(s)` (confirmed: Temporal's parser accepts
+ *    the SQL space separator directly, no `'T'` substitution needed) and
+ *    `.toZonedDateTime(zone)` rather than `toZonedDateTimeISO`. FIXED
+ *    (Milestone 19): when `s` DOES carry its own offset, `fromSQL` is
+ *    actually instant-preserving instead (same as `fromISO`), but this
+ *    adapter used to route through the wall-clock-reinterpreting path
+ *    unconditionally — silently discarding `s`'s real offset and computing
+ *    a genuinely different instant (confirmed: a 7-hour discrepancy for a
+ *    real `+02`-offset seed). Since this tool can't inspect a variable's
+ *    runtime content, only a literal `s` with a confirmed offset/`Z` suffix
+ *    now routes through `Temporal.Instant.from(s).toZonedDateTimeISO(zone)`
+ *    instead; a literal with none keeps the original rewrite; anything
+ *    else (a variable/expression — the common real-world shape) declines
+ *    rather than guess which case applies (see `isQuotedStringLiteral` +
+ *    `OFFSET_SUFFIX_PATTERN`, the same pattern adapter-dayjs's
+ *    `mapStaticTz` already established for an analogous risk).
  *    Every one of these needs an *explicit* `{ zone }` option to produce a
  *    `ZonedDateTime` — with none given, that's the same unscoped "guess the
  *    system timezone" risk as `fromISO`/`.local()`, left as manual review.
@@ -68,8 +81,8 @@
  *    `s`* and ignores `zone` entirely; if `s` has no offset, `zone` is used
  *    after all — a branch this tool cannot resolve statically (same
  *    "offset-less string" class of risk already documented elsewhere).
- *    `extractSafeZoneFromFromISOOptions` only recognizes the unambiguous
- *    `{ zone }` / `{ zone, setZone: false }` shape; `setZone: true`, or any
+ *    `extractSafeZoneOption` only recognizes the unambiguous `{ zone }` /
+ *    `{ zone, setZone: false }` shape; `setZone: true`, or any
  *    other/unexpected key, now correctly declines instead of guessing.
  */
 import type {
@@ -150,6 +163,18 @@ const METHOD_MAP: Record<string, (args: string[]) => string> = {
 function stripQuotes(text: string): string {
   return text.replace(/^['"]|['"]$/g, '');
 }
+
+function isQuotedStringLiteral(argText: string): boolean {
+  return /^'[^']*'$/.test(argText) || /^"[^"]*"$/.test(argText);
+}
+
+// Same idea as adapter-dayjs's mapStaticTz: a trailing `Z`/`z`, or a
+// `+HH`/`+HH:MM`/`+HHMM` offset, confirms the string carries its own
+// offset/zone. Confirmed by direct probing that both real Luxon and
+// Temporal accept the HOUR-ONLY form (e.g. `+02`, no minutes) too, so the
+// minute part must be optional here — Day.js's own pattern requires it,
+// a narrower (but so far untriggered) version of the same gap.
+const OFFSET_SUFFIX_PATTERN = /[zZ]$|[+-]\d{2}(?::?\d{2})?$/;
 
 /**
  * Pulls the `zone` property's value out of an options-object argument's raw
@@ -463,19 +488,58 @@ export const luxonAdapter: LibraryAdapter = {
         if (strArg === undefined) {
           return manualReview(chain.usageSiteId, 'DateTime.fromSQL(...) needs an argument');
         }
-        // Wall-clock-reinterpreting, like fromISO/.setZone — NOT instant-preserving
-        // (confirmed: a { zone } option changes the resulting instant, not just its
-        // display). Temporal's parser accepts the SQL space separator directly.
+        // PlainDate/PlainDateTime: no zone involved at all, so the
+        // offset-vs-offset-less question below never applies — Temporal's
+        // parser accepts the SQL space separator directly either way.
         if (guess === 'PlainDate' || guess === 'PlainDateTime') {
           const ctor = FROM_CONSTRUCTOR[guess]!;
           return buildRewrite(chain.usageSiteId, `${ctor}(${strArg})`, rest, guess);
         }
         if (guess === 'ZonedDateTime') {
-          const zone = extractZoneOption(optsArg);
+          const zone = extractSafeZoneOption(optsArg);
           if (!zone) {
             return manualReview(
               chain.usageSiteId,
-              'DateTime.fromSQL(...) classified ZonedDateTime needs an explicit { zone: ... } option — this tool never guesses the system timezone',
+              'DateTime.fromSQL(...) classified ZonedDateTime needs an explicit { zone: ... } option (without setZone: true, which this tool cannot resolve statically) — this tool never guesses the system timezone',
+            );
+          }
+          // Milestone 19: FIXED a silently-wrong-instant bug, found while
+          // auditing the setZone risk class for fromISO/fromHTTP/
+          // fromRFC2822. `fromSQL(str, { zone })` (no setZone) is
+          // INSTANT-PRESERVING whenever `str` itself carries its own
+          // offset — Luxon parses that offset first, then redisplays in
+          // `zone` — confirmed by direct probing to disagree with the OLD
+          // unconditional `PlainDateTime.from(str).toZonedDateTime(zone)`
+          // rewrite by a full 7 hours for a real `+02`-offset seed (that
+          // rewrite silently DISCARDS any offset `str` carries and
+          // wall-clock-reinterprets the rest as being in `zone` instead —
+          // only correct when `str` truly has no offset of its own).
+          // Since this tool can't inspect a variable's runtime content,
+          // only a literal seed is safe to branch on (same
+          // isQuotedStringLiteral + offset-suffix pattern
+          // adapter-dayjs's mapStaticTz already established for an
+          // analogous risk): a literal WITH an offset/Z routes through
+          // `Temporal.Instant.from(...).toZonedDateTimeISO(...)` instead
+          // (confirmed: Temporal's parser accepts the SQL space separator
+          // here too); a literal with NO offset keeps the existing,
+          // already-correct wall-clock-reinterpreting rewrite; anything
+          // else (a variable/expression — the common real-world shape)
+          // declines rather than guess which case applies.
+          if (!isQuotedStringLiteral(strArg)) {
+            return manualReview(
+              chain.usageSiteId,
+              'DateTime.fromSQL(...) classified ZonedDateTime needs a literal string argument ' +
+                'to confirm whether it carries its own offset — a variable/expression could be ' +
+                'either, and guessing risks a silently wrong instant',
+            );
+          }
+          const raw = stripQuotes(strArg);
+          if (OFFSET_SUFFIX_PATTERN.test(raw)) {
+            return buildRewrite(
+              chain.usageSiteId,
+              `Temporal.Instant.from(${strArg}).toZonedDateTimeISO(${zone})`,
+              rest,
+              guess,
             );
           }
           return buildRewrite(
