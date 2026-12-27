@@ -514,5 +514,42 @@ export function buildLuxonValidationCases(): ValidationCase[] {
       observe: { old: '.toMillis()', new: '.epochMilliseconds' },
       seedCases: [{ description: 'an SQL datetime string', seeds: ["'2024-06-15 10:00:00'"] }],
     },
+    {
+      // Milestone 19: fromSQL(seed, { zone }) is actually INSTANT-PRESERVING
+      // when `seed` carries its own offset — confirmed here against real
+      // Luxon, as opposed to the offset-less case right above, which is
+      // wall-clock-reinterpreting. The old unconditional
+      // PlainDateTime.from(...).toZonedDateTime(...) rewrite silently
+      // discarded this offset and would have disagreed with real Luxon by
+      // several hours; this case is the regression anchor for the fix.
+      id: 'fromSQL-offset-bearing-zonedDateTime',
+      description:
+        "DateTime.fromSQL(seed, { zone: 'America/New_York' }) classified ZonedDateTime, seed carrying its own offset",
+      origins: [
+        {
+          classification: cls('ZonedDateTime'),
+          buildChain: (seed) => ({
+            usageSiteId: 'battery',
+            rootText: 'DateTime',
+            links: [{ method: 'fromSQL', args: [seed, "{ zone: 'America/New_York' }"] }],
+          }),
+          buildOldExpression: (seed) => `DateTime.fromSQL(${seed}, { zone: 'America/New_York' })`,
+        },
+      ],
+      buildCombinedChain: passthroughChain,
+      classification: cls('ZonedDateTime'),
+      combineOld: passthroughOld,
+      observe: { old: '.toMillis()', new: '.epochMilliseconds' },
+      seedCases: [
+        {
+          description: 'an SQL datetime string with its own +02 offset',
+          seeds: ["'2024-06-15 10:00:00+02'"],
+        },
+        {
+          description: 'an SQL datetime string with a trailing Z',
+          seeds: ["'2024-06-15 10:00:00Z'"],
+        },
+      ],
+    },
   ];
 }

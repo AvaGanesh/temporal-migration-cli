@@ -119,15 +119,22 @@ rewrite, regardless of whether parsing actually succeeded
 All 5 real sites in this function (`fromJSDate`, `httpDate`, `rfc2822Date`, `sqlDate`,
 `parsedDateTime`) are now flagged by name — every one of this run's 5 coherence warnings.
 
-### A fourth finding, from auditing the same risk class: `fromSQL` silently computes the wrong instant
+### A fourth finding, from auditing the same risk class — now fixed too (Milestone 19)
 
 Checking whether `fromSQL` (the `sqlDate` site above) had the same `setZone` risk as
-`fromISO`/`fromHTTP`/`fromRFC2822` surfaced something worse: its rewrite,
-`Temporal.PlainDateTime.from(str).toZonedDateTime(zone)`, **silently discards any offset `str`
-itself carries** (confirmed: `Temporal.PlainDateTime.from('2024-01-01 10:00:00+02')` parses as
-if the `+02` weren't there), then wall-clock-reinterprets the remaining fields as being in
+`fromISO`/`fromHTTP`/`fromRFC2822` surfaced something worse: its old rewrite,
+`Temporal.PlainDateTime.from(str).toZonedDateTime(zone)`, **silently discarded any offset `str`
+itself carried** (confirmed: `Temporal.PlainDateTime.from('2024-01-01 10:00:00+02')` parses as
+if the `+02` weren't there), then wall-clock-reinterpreted the remaining fields as being in
 `zone` — a genuinely different instant than real Luxon computes for the same offset-bearing
-input (confirmed: a 7-hour discrepancy against `America/New_York`). Not fixed in this pass — see
-the root README's Known Limitations for the full writeup; this is a real "silently wrong value,"
-not just a missed rewrite, and needs its own scoped fix rather than a rushed patch alongside the
-other three.
+input (confirmed: a 7-hour discrepancy against `America/New_York`).
+
+**Fixed**: since this tool can't inspect a variable's runtime content, only a **literal** `str`
+can be checked for its own trailing offset/`Z` (same pattern adapter-dayjs's `mapStaticTz`
+already established for an analogous risk). A literal with an offset now routes through
+`Temporal.Instant.from(str).toZonedDateTimeISO(zone)` instead (confirmed: Temporal's parser
+accepts the SQL space separator here too); a literal with none keeps the original, already
+-correct rewrite; a variable/expression (n8n's own `sqlDate` call, which passes a variable) still
+declines — though for this specific site it already declined earlier anyway, since it also uses
+`setZone: true`. Covered by a new differential-battery case: zero mismatches against real Luxon
+for both a `+02`-offset and a `Z`-suffixed literal seed.

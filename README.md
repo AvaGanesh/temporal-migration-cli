@@ -166,24 +166,29 @@ either produces a `ManualReviewFlag` or is caught by the Validation harness.
   Concretely verified against `examples/luxon-n8n`: the exact previously-buggy
   `DateTime.fromISO(dateString, { zone: defaultZone, setZone: true })` site now correctly
   declines, and all 5 real `.isValid`-after-rewrite sites in that repo are now flagged by name.
+- **Milestone 19 — Luxon's `fromSQL(str, { zone })` ZonedDateTime rewrite silently computed the
+  WRONG instant whenever `str` itself carried its own offset.** Found while auditing the exact
+  same `setZone` risk class as Milestone 18's other fixes. Confirmed by direct probing: real
+  Luxon's `fromSQL(str, { zone })` (no `setZone`) parses `str`'s own offset first and only then
+  redisplays in `zone` (instant-preserving) — but this adapter's old rewrite,
+  `Temporal.PlainDateTime.from(str).toZonedDateTime(zone)`, **silently discarded any trailing
+  offset in `str`** (`Temporal.PlainDateTime.from('... +02')` parses as if the `+02` weren't
+  there at all) and then wall-clock-reinterpreted the remaining fields as being in `zone` — a
+  _different instant_ than Luxon's (confirmed: a 7-hour discrepancy for a `+02`-offset seed
+  against `America/New_York`). Pre-existing since Milestone 15. Fixed: since this tool can't
+  inspect a variable's runtime content, only a **literal** `str` can be checked for a trailing
+  offset/`Z` (same `isQuotedStringLiteral` + offset-suffix pattern adapter-dayjs's `mapStaticTz`
+  already established for an analogous risk) — a literal WITH an offset now routes through
+  `Temporal.Instant.from(str).toZonedDateTimeISO(zone)` instead (confirmed: Temporal's parser
+  accepts the SQL space separator here too); a literal with none keeps the original rewrite;
+  anything else (a variable/expression — the common real-world shape) declines rather than guess
+  which case applies. Covered by a new differential-battery case (zero mismatches against real
+  Luxon for both a `+02`-offset and a `Z`-suffixed seed).
 
 ### Found, not yet fixed (real bugs, flagged rather than silently shipped)
 
-- **Luxon's `fromSQL(str, { zone })` ZonedDateTime rewrite silently computes the WRONG instant
-  whenever `str` itself carries its own offset.** Confirmed by direct probing: real Luxon's
-  `fromSQL(str, { zone })` (no `setZone`) parses `str`'s own offset first and only then
-  redisplays in `zone` (instant-preserving) — but this adapter's rewrite,
-  `Temporal.PlainDateTime.from(str).toZonedDateTime(zone)`, discovered here to **silently
-  discard any trailing offset in `str`** (`Temporal.PlainDateTime.from('... +02')` parses as if
-  the `+02` weren't there at all) and then wall-clock-reinterprets the remaining fields as being
-  in `zone` — a _different instant_ than Luxon's (confirmed: a 7-hour discrepancy for a
-  `+02`-offset seed against `America/New_York`). Pre-existing since Milestone 15, found while
-  auditing the exact-same `setZone` risk class for Milestone 18's other fixes below. Not fixed
-  in this pass — this is a real "silently wrong value," not just a missed rewrite, and the
-  tool's own stated correctness bar is to never ship that, so this needs its own scoped fix
-  (likely: decline the `ZonedDateTime` case entirely unless the seed can be confirmed
-  offset-less, mirroring the already-accepted "offset-less string" pattern used elsewhere but
-  inverted — here the _offset-bearing_ case is the unsafe one) rather than a rushed patch.
+Nothing currently open in this category — every real bug found so far (Milestones 14, 16, 18, 19) has either been fixed or, where a rewrite-level fix isn't possible (`.isValid`), detected
+and flagged as a Coherence warning instead.
 
 ### Architectural, by design (not bugs — no fix planned)
 
